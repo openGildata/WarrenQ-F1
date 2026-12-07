@@ -33,6 +33,8 @@ pub use weixin_accounts::WeixinAccountPublic;
 
 const RPC_TIMEOUT_SECS: u64 = 30;
 const TURN_WAIT_SECS: u64 = 600;
+/// `wait_turn_with_approval` 总量上限：滑动空闲 600s + 审批不计入，但整轮最多等 1h 防无限挂。
+const TURN_WAIT_MAX_SECS: u64 = 3600;
 
 enum CronDestination {
     Feishu {
@@ -1750,11 +1752,23 @@ impl ChannelManager {
         chat_id: &str,
         account_id: Option<String>,
     ) -> Result<serde_json::Value, String> {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(TURN_WAIT_SECS);
+        // 滑动空闲超时：收到任意上游帧就顺延 600s；人工审批等待不计入空闲额度；
+        // 总量上限 3600s 防无限挂。
+        let start = tokio::time::Instant::now();
+        let max_deadline = start + Duration::from_secs(TURN_WAIT_MAX_SECS);
+        let mut deadline = std::cmp::min(start + Duration::from_secs(TURN_WAIT_SECS), max_deadline);
         loop {
             let msg = tokio::time::timeout_at(deadline, conn.stream.next())
                 .await
                 .map_err(|_| "channels: wait turn/completed timed out".to_string())?;
+            if tokio::time::Instant::now() >= max_deadline {
+                return Err("channels: wait turn/completed timed out".to_string());
+            }
+            // 有进展即顺延（仍受总量上限约束）。
+            deadline = std::cmp::min(
+                tokio::time::Instant::now() + Duration::from_secs(TURN_WAIT_SECS),
+                max_deadline,
+            );
             let Some(msg) = msg else {
                 return Err("upstream closed while waiting turn".to_string());
             };
@@ -1853,6 +1867,7 @@ impl ChannelManager {
                 {
                     tracing::warn!("channels approval prompt send failed chat={chat_id}: {e}");
                 }
+                let approval_start = tokio::time::Instant::now();
                 let reply =
                     match tokio::time::timeout(Duration::from_secs(APPROVAL_WAIT_SECS), rx).await {
                         Ok(Ok(r)) => r,
@@ -1862,6 +1877,8 @@ impl ChannelManager {
                             ApprovalReply::Decline
                         }
                     };
+                // 人工等待不占用模型空闲额度：把耗时加回 deadline（仍受总量上限约束）。
+                deadline = std::cmp::min(deadline + approval_start.elapsed(), max_deadline);
                 if reply == ApprovalReply::AcceptForSession {
                     let mut b = self
                         .store
