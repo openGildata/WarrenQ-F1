@@ -91,7 +91,8 @@ export function ModelConfigPage() {
 
   const applyPreset = (key: string): void => {
     if (key === "custom") {
-      setForm((f) => ({ ...f, preset: key }));
+      setForm(EMPTY_FORM);
+      setFormError("");
       return;
     }
     const p = PRESET_PROVIDERS.find((x) => x.key === key);
