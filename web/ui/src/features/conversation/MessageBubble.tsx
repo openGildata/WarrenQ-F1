@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { ChatMsg, SessionImage } from "../../api/items";
 import { MONITOR_RESULT_LABELS } from "../../api/items";
-import { CopyIcon, VolumeIcon, CheckIcon } from "../../shared/ui-kit/icons";
+import { CopyIcon, VolumeIcon, CheckIcon, ShareIcon } from "../../shared/ui-kit/icons";
 import { MarkdownContent } from "./MarkdownContent";
 import { RichSegments } from "./RichSegments";
 import { parseComposerSegments, stripComposerTags } from "../../shared/lib/composerTags";
@@ -160,6 +160,8 @@ export interface MessageBubbleProps {
   hideAll?: boolean;
   /** 挂到 `chat-group-footer` 上的额外内容（本轮产物卡片，只传每轮最后一个 agent）。 */
   footerExtra?: ReactNode;
+  /** 分享入口：复制旁的分享触发（由 ChatView 注入进分享模式）。 */
+  onShare?: () => void;
 }
 
 function escapeClipboardHtml(s: string): string {
@@ -341,7 +343,7 @@ function TtsButton({ text }: { text: string }) {
   );
 }
 
-export function MessageBubble({ m, senderName, time, runAtMs, running, hideAll, footerExtra }: MessageBubbleProps) {
+export function MessageBubble({ m, senderName, time, runAtMs, running, hideAll, footerExtra, onShare }: MessageBubbleProps) {
   const isUser = m.role === "user";
   const who = senderName ?? (isUser ? "我" : "小Q");
   const ts = time ?? m.atMs ?? parseTimeFromKey(m.key);
@@ -424,6 +426,20 @@ export function MessageBubble({ m, senderName, time, runAtMs, running, hideAll, 
               <span className="chat-group-timestamp">{formatBubbleTimestamp(ts)}</span>
             )}
             <CopyButton text={m.text} />
+            {onShare && !hideActions ? (
+              <button
+                type="button"
+                className="btn btn--xs chat-copy-btn"
+                title="分享该轮（进入分享模式并预选本轮）"
+                aria-label="分享该轮"
+                onClick={onShare}
+              >
+                <span className="chat-copy-btn__icon" aria-hidden="true">
+                  <ShareIcon size={16} />
+                </span>
+                <span className="chat-copy-btn__label">分享</span>
+              </button>
+            ) : null}
             {!hideActions && (
               <>
                 <div className="divider-line" />

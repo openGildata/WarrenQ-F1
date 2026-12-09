@@ -9,6 +9,7 @@
 //! - `file_proxy`：`GET/HEAD /{prefix}/{*rest}`（默认 `/group1`，其余前缀由启动配置追加）
 //! - `cron`：`/api/cron/*`（定时任务 CRUD/手动跑/运行日志/调度快照，见 `cron/`）
 //! - `thread_title`：`POST /api/threads/{id}/title`（首问超阈值时用当前模型生成标题）
+//! - `share`：`/api/share/*`（对话分享截图：capability/jobs/image，见 `share.rs`）
 //!
 //! 新增数据域按 `workspace.rs` 的样子加文件，并在 `main.rs` 里 `.route(...)` 挂上即可；
 //! 鉴权统一调 `state.auth.check`。后续新域见 `agents/06-frontend-migration.md` §5
@@ -31,6 +32,7 @@ pub mod mcp;
 pub mod media;
 pub mod model_providers;
 pub mod rpc;
+pub mod share;
 pub mod skills;
 pub mod thread_title;
 pub mod workspace;
@@ -71,6 +73,7 @@ pub use model_providers::{
     update_model_provider,
 };
 pub use rpc::rpc_proxy_handler;
+pub use share::{create_share_job, get_share_image, get_share_job, share_capability};
 pub use skills::{install_skill, list_local_skills, open_skill_folder, uninstall_skill};
 pub use thread_title::generate_thread_title;
 pub use workspace::{create_workspace, delete_workspace, list_workspaces};

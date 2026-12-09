@@ -67,4 +67,6 @@ pub struct AppState {
     pub internal_token: Option<String>,
     /// 统一 IO 日志开关（`--io-log` / `$CODEX_IO_LOG`，缺省 true，落盘 `log/io-requests.log`）。
     pub io_log_enabled: bool,
+    /// 对话分享截图存储（`/api/share/*` jobs/image，内存 TTL）。
+    pub share: Arc<crate::handlers::share::ShareStore>,
 }

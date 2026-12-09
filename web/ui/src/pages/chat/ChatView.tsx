@@ -18,6 +18,10 @@ import { QueryIndex } from "../../features/conversation/QueryIndex";
 import { useQueryIndexSync } from "../../features/conversation/useQueryIndexSync";
 import { SessionFilesPanel } from "../../features/conversation/SessionFilesPanel";
 import "../../features/conversation/session-files.css";
+import { ShareBar, ShareResultModal } from "../../features/conversation/ShareBar";
+import "../../features/conversation/share-bar.css";
+import { msgsToShareInput } from "../../features/conversation/useShareRounds";
+import { fetchShareCapability, generateSharePng } from "../../entities/share/api";
 import { currentWorkspace, useWebStore } from "../../app/store";
 import { buildChannelPlatformMap, channelDisplayName, listChannelBindings } from "../../api/channels";
 import { PERMISSION_PRESETS } from "../../api/xiaoq";
@@ -196,6 +200,14 @@ export function ChatView() {
   const [models, setModels] = useState<ModelItem[]>([]);
   const [switching, setSwitching] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  /** 对话分享截图：分享模式 + 轮次勾选 + 生成态 + 结果图（后端 Edge 后台渲染，不支持的系统直接 toast）。 */
+  const [shareMode, setShareMode] = useState(false);
+  const [shareSelected, setShareSelected] = useState<ReadonlySet<number>>(() => new Set());
+  const [shareGenerating, setShareGenerating] = useState(false);
+  const [shareImageUrl, setShareImageUrl] = useState<string | null>(null);
+  const [shareImageBlob, setShareImageBlob] = useState<Blob | null>(null);
+  const [shareFileName, setShareFileName] = useState("");
+  const shareObjectUrlRef = useRef<string | null>(null);
   /** 本地在途发送（turn/start 已发、turn/started 未到）：按 threadId 隔离，支持双任务并发。 */
   const [sendingThreads, setSendingThreads] = useState<ReadonlySet<string>>(() => new Set());
   /** 服务端运行中（busyRef 的渲染镜像）：按 threadId 隔离，切线程不串。 */
@@ -1209,6 +1221,7 @@ export function ChatView() {
 
   // Hooks 必须全部在 early return 之前：`rounds/roundPanels` 曾落在 `if (!ws)/if (!activeThreadId)`
   // 之后，空工作区→有工作区时凭空多出 2 个 Hook 直接白屏（Rules of Hooks）。
+  // 分享模式轮次（打开分享模式才配对，避免每轮消息都重算）。
   // 终态门控：turn 运行中仅保留复制，TTS 隐藏；每轮最后一个agent才显示按钮（turnRunning 已按当前线程派生，见顶部）。
   const firstInput = msgs.find((message) => message.role === "user" || message.cronRun);
   // 任务也能绑定已有的人工会话，只有专用任务会话才改写首屏展示。
@@ -1217,6 +1230,114 @@ export function ChatView() {
     ? msgs.find((message) => message.cronRun?.question)?.cronRun?.question
     : undefined;
   const rounds = useMemo(() => groupChatRounds(msgs, isCronConversation), [msgs, isCronConversation]);
+  // 分享选中态直接挂在展示轮次下标上（与 roundPanels 同一下标，原项目 share-round--selected 同位）。
+
+  /** 关闭结果图并释放对象 URL（防长图 Blob 常驻内存）。 */
+  function closeShareImage() {
+    if (shareObjectUrlRef.current) {
+      URL.revokeObjectURL(shareObjectUrlRef.current);
+      shareObjectUrlRef.current = null;
+    }
+    setShareImageUrl(null);
+    setShareImageBlob(null);
+  }
+
+  /** 进分享模式：先探活，不支持的系统直接提示，不建 job。传 index 则预选该轮（对标源点气泡分享按钮）。 */
+  async function enterShareMode(presetIndex?: number) {
+    if (turnRunning || shareMode) return;
+    setErr(null);
+    try {
+      const cap = await fetchShareCapability();
+      if (!cap.supported) {
+        setErr(cap.reason || "当前系统不支持对话分享截图");
+        return;
+      }
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    const total = rounds.length;
+    setShareSelected(new Set(total > 0 ? [presetIndex ?? total - 1] : []));
+    closeShareImage();
+    setShareMode(true);
+  }
+
+  function exitShareMode() {
+    setShareMode(false);
+    setShareSelected(new Set());
+  }
+
+  // 切换对话时退出分享状态：清模式/选中/结果图（防旧图残留串到新对话）。
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    setShareMode(false);
+    setShareSelected(new Set());
+    if (shareObjectUrlRef.current) {
+      URL.revokeObjectURL(shareObjectUrlRef.current);
+      shareObjectUrlRef.current = null;
+    }
+    setShareImageUrl(null);
+    setShareImageBlob(null);
+  }, [activeThreadId]);
+
+  function toggleShareRound(index: number) {
+    setShareSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  }
+
+  function toggleShareAll() {
+    const total = rounds.length;
+    const all = Array.from({ length: total }, (_, i) => i);
+    setShareSelected((prev) => (prev.size === all.length && all.length > 0 ? new Set() : new Set(all)));
+  }
+
+  /** 生成分享长图：选中展示轮次 → 取最终结论 user+agent → 建 job → 轮询 → 取 PNG。 */
+  async function generateShare() {
+    const picked = rounds
+      .map((r, idx) => ({ r, idx }))
+      .filter(({ idx }) => shareSelected.has(idx))
+      .map(({ r }) => msgsToShareInput(r.msgs))
+      .filter((input) => input.userText || input.assistantText);
+    if (picked.length === 0 || shareGenerating) return;
+    setShareGenerating(true);
+    setErr(null);
+    try {
+      const { blob } = await generateSharePng({
+        assistantName: "小Q",
+        dateTimestamp: Date.now(),
+        rounds: picked.map(({ userText, assistantText, userImages, assistantImages }) => ({
+          userText,
+          assistantText,
+          userImages,
+          assistantImages,
+        })),
+      });
+      closeShareImage();
+      const url = URL.createObjectURL(blob);
+      shareObjectUrlRef.current = url;
+      setShareImageBlob(blob);
+      setShareFileName(`share-${(activeThreadId ?? "chat").slice(0, 8)}-${Date.now()}.png`);
+      setShareImageUrl(url);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setShareGenerating(false);
+    }
+  }
+
+  function downloadShare() {
+    if (!shareImageUrl) return;
+    const a = document.createElement("a");
+    a.href = shareImageUrl;
+    a.download = shareFileName || "share.png";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
 
   // Product cards come only from report_artifacts: per-round collect + latest-round-wins dedup.
   const roundPanels = useMemo(() => {
@@ -1334,17 +1455,42 @@ export function ChatView() {
                 </p>
               </section>
             )}
-            {roundPanels.map((rp) => {
+            {roundPanels.map((rp, roundIdx) => {
               const latestMiss = isCronConversation && rp.round.monitorResult === "miss";
               const roundKey = latestMiss ? `monitor-miss:${activeThreadId}` : rp.round.msgs[0].key;
+              const isSelectedRound = shareMode && shareSelected.has(roundIdx);
+              // 分享只取最终结论：本轮最后一条 user + 最后一条 agent，其余中间对话不框选不进图。
+              let lastUserMsg: (typeof rp.round.msgs)[number] | undefined;
+              for (let i = rp.round.msgs.length - 1; i >= 0; i -= 1) {
+                if (rp.round.msgs[i].role === "user") {
+                  lastUserMsg = rp.round.msgs[i];
+                  break;
+                }
+              }
               return (
-                <div key={roundKey} className="chat-round">
+                <div
+                  key={roundKey}
+                  className={`chat-round${shareMode ? " share-round" : ""}`}
+                >
+                  {shareMode && (
+                    <label className="share-checkbox" title="选择该轮进入分享图">
+                      <input
+                        type="checkbox"
+                        checked={isSelectedRound}
+                        onChange={() => toggleShareRound(roundIdx)}
+                        aria-label={`选择第 ${roundIdx + 1} 轮`}
+                      />
+                    </label>
+                  )}
                   {rp.round.msgs.map((m) => {
                     const isLastAgent = m === rp.round.lastAgent;
+                    const isLastUser = lastUserMsg !== undefined && m === lastUserMsg;
+                    // 最终结论才框选：最后一条发送对话 + 最后一条回复对话。
+                    const isShareFinal = isLastUser || isLastAgent;
                     const taskRunMarker = isCronConversation ? m.cronRun : undefined;
                     // 时间只在结果页脚显示，尚无结果时保留运行来源。
                     if (taskRunMarker && rp.round.lastAgent && !rp.isRunning) return null;
-                    return (
+                    const bubble = (
                       <MsgBubble
                         key={latestMiss && isLastAgent ? "monitor-result" : m.key}
                         m={taskRunMarker ? { ...m, cronRun: { ...taskRunMarker, startedAtMs: undefined } } : m}
@@ -1352,6 +1498,11 @@ export function ChatView() {
                         runAtMs={isCronConversation && isLastAgent ? rp.round.run?.startedAtMs : undefined}
                         hideAll={m.role === "agent" && !isLastAgent}
                         onOpenChild={openChildThread}
+                        onShare={
+                          !shareMode && isLastAgent && !rp.isRunning && !turnRunning
+                            ? () => void enterShareMode(roundIdx)
+                            : undefined
+                        }
                         footerExtra={
                           rp.showArtifacts && isLastAgent && !rp.isRunning ? (
                             <SessionFilesPanel
@@ -1362,6 +1513,16 @@ export function ChatView() {
                           ) : undefined
                         }
                       />
+                    );
+                    // 非最终结论的中间对话不包框选容器，直接渲染防误框。
+                    if (!isShareFinal) return bubble;
+                    return (
+                      <div
+                        key={latestMiss && isLastAgent ? `share-${m.key}` : `share-wrap-${m.key}`}
+                        className={`share-final${isSelectedRound ? " share-final--selected" : ""}`}
+                      >
+                        {bubble}
+                      </div>
                     );
                   })}
                   {rp.showArtifacts && !rp.isRunning && !rp.round.lastAgent && (
@@ -1389,6 +1550,19 @@ export function ChatView() {
           {/* 右侧对话定位：用户提问目录（≥2 条才显，点击 instant 跳转，滚动中线高亮）。 */}
           <QueryIndex queries={queryQueries} activeKey={queryActiveKey} onJump={scrollToQuery} />
         </div>
+
+        {/* 分享底栏：分享模式才显，盖住输入区防 turn 中途插入打乱轮次。 */}
+        {shareMode && (
+          <ShareBar
+            total={roundPanels.length}
+            selected={shareSelected}
+            generating={shareGenerating}
+            onToggle={toggleShareRound}
+            onToggleAll={toggleShareAll}
+            onGenerate={() => void generateShare()}
+            onCancel={exitShareMode}
+          />
+        )}
 
         <div className="chat-page__dock">
           <div className="chat-page__dock-inner">
@@ -1433,6 +1607,16 @@ export function ChatView() {
             onClose={closeOverlay}
             onRetry={(id) => void loadOverlayHistory(id)}
             onOpenChild={openChildThread}
+          />
+        )}
+        {/* 分享结果弹窗：公用 Modal + 复制图片/下载 PNG，关闭即释放。 */}
+        {shareImageUrl && (
+          <ShareResultModal
+            dataUrl={shareImageUrl}
+            fileName={shareFileName}
+            blob={shareImageBlob}
+            onDownload={downloadShare}
+            onClose={closeShareImage}
           />
         )}
       </div>

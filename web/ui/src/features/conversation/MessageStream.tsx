@@ -266,6 +266,7 @@ export function MsgBubble({
   footerExtra,
   onOpenChild,
   runAtMs,
+  onShare,
 }: {
   m: ChatMsg;
   running?: boolean;
@@ -273,6 +274,7 @@ export function MsgBubble({
   footerExtra?: ReactNode;
   onOpenChild?: OpenChildHandler;
   runAtMs?: number;
+  onShare?: () => void;
 }) {
   if (m.role === "thinking") return <ThinkingBubble m={m} />;
   if (m.role === "tool") return <ToolBubble m={m} onOpenChild={onOpenChild} />;
@@ -293,5 +295,5 @@ export function MsgBubble({
     return <div className="chat-page__sys">{m.text}</div>;
   }
   // 本轮产物卡片和运行时间挂到每轮最后一个 agent 的 footer 上。
-  return <MessageBubble m={m} running={running} hideAll={hideAll} footerExtra={footerExtra} runAtMs={runAtMs} />;
+  return <MessageBubble m={m} running={running} hideAll={hideAll} footerExtra={footerExtra} runAtMs={runAtMs} onShare={onShare} />;
 }
