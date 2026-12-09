@@ -187,6 +187,7 @@ fn spawn_child_with_env(
     for (k, v) in extra_env {
         cmd.env(k, v);
     }
+    strip_compat_layer(&mut cmd);
     // 子进程不带控制台窗口，避免桌面应用旁边弹黑窗。
     hide_console(&mut cmd);
     let mut child = cmd
@@ -197,7 +198,23 @@ fn spawn_child_with_env(
     Ok(child)
 }
 
-/// 把子进程输出按 `[prefix] line` 打到外壳日志（tauri-plugin-log 已接管 stdout）。
+/// 剥掉 Windows 兼容性层（`__COMPAT_LAYER`）：Windows 的 PCA/App Health 会给
+/// `WarrenQ.exe` 挂 `DetectorsAppHealth`，安装器 Finish 页拉起时还会带 `RunAsInvoker`，
+/// 层会顺着进程树继承。`msedge.exe` 在兼容层下会以 `--edge-skip-compat-layer-relaunch`
+/// 自我重启，丢掉 `--screenshot` 后 stub `exit 0`、不落盘 → 桌面包里分享截图必失败
+/// （`handlers/share.rs` 报「Edge 后台截图失败，请重试」，重试无效）。
+/// 在源头给两个 sidecar 剥掉，`app-server`/`web-server` 及其所有子进程都不再继承。
+fn strip_compat_layer(cmd: &mut Command) {
+    if std::env::var_os("__COMPAT_LAYER").is_some() {
+        cmd.env_remove("__COMPAT_LAYER");
+    }
+}
+
+/// 把子进程输出按 `[prefix] line` 打到外壳日志。
+///
+/// 必须走 `log::info!`（tauri-plugin-log 接管 → 落盘 `<安装目录>/log/`），
+/// **不能 `println!`**：`WarrenQ.exe` 是 `windows_subsystem = "windows"`（无控制台），
+/// stdout 无处可去，子进程的每一条输出（含 web-server 的 warn/error）全部被系统丢弃。
 ///
 /// 编码容错：`BufReader::lines()` 遇非法 UTF-8 整行报错，旧实现直接 `break`
 /// 丢掉后面全部输出；这里改 `read_until(b'\n') + from_utf8_lossy`，
@@ -215,7 +232,7 @@ fn pipe_logs<R: Read + Send + 'static>(prefix: &'static str, stream: Option<R>) 
                 Ok(_) => {
                     let text = String::from_utf8_lossy(&buf);
                     let line = text.trim_end_matches(['\r', '\n']);
-                    println!("[{prefix}] {line}");
+                    log::info!("[{prefix}] {line}");
                 }
                 Err(_) => break,
             }

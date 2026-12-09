@@ -793,6 +793,21 @@ fn parse_measured_height(dump_stdout: &str) -> Option<u32> {
     None
 }
 
+/// 剥掉继承来的 Windows 兼容性层（`__COMPAT_LAYER`）。
+///
+/// 安装器 / PCA 会给壳进程挂上 `DetectorsAppHealth`、`RunAsInvoker` 之类的层，
+/// 之后整条子进程链（壳 → web-server → msedge）全部继承。`msedge.exe` 一旦检测到
+/// 兼容层就会以 `--edge-skip-compat-layer-relaunch` 自我重启：我们传的 `--screenshot`
+/// 留在被丢弃的 stub 上，stub `exit 0`、不落盘、stdout/stderr 全空 → 后端判
+/// 「Edge 后台截图失败，请重试」，从日志也看不出原因（实测 DetectorsAppHealth 与
+/// RunAsInvoker 都会触发；干净环境同一命令 1s 落盘）。
+/// 对 headless 截图子进程来说兼容层没有任何正面价值，因此整条移除而不是只剔 `Detectors*`。
+fn strip_compat_layer(cmd: &mut tokio::process::Command) {
+    if std::env::var_os("__COMPAT_LAYER").is_some() {
+        cmd.env_remove("__COMPAT_LAYER");
+    }
+}
+
 /// 先 `--dump-dom` 实测 `#share-image-root` 内容高，失败返回 `None`（调用方回退估算）。
 async fn measure_content_height(
     edge_bin: &std::path::Path,
@@ -813,6 +828,7 @@ async fn measure_content_height(
         .arg("--dump-dom")
         .arg(html_url)
         .kill_on_drop(true);
+    strip_compat_layer(&mut cmd);
     #[cfg(target_os = "windows")]
     {
         cmd.creation_flags(0x0800_0000);
@@ -1067,6 +1083,8 @@ async fn render_job(store: Arc<ShareStore>, job_id: String) {
         return;
     };
     let temp_dir = std::env::temp_dir().join(format!("codex-share-{job_id}"));
+    // 仅用于失败日志取证：壳/安装器可能给本进程挂了兼容层（子进程侧会被 strip_compat_layer 剥掉）。
+    let inherited_compat_layer = std::env::var("__COMPAT_LAYER").unwrap_or_default();
     if tokio::fs::create_dir_all(&temp_dir).await.is_err() {
         store.set_failed(&job_id, "写入临时渲染文件失败".to_string());
         return;
@@ -1103,6 +1121,8 @@ async fn render_job(store: Arc<ShareStore>, job_id: String) {
         .arg(format!("--screenshot={}", png_path.to_string_lossy()))
         .arg(&html_url)
         .kill_on_drop(true);
+    // 兼容层必须剥：否则 Edge 自我重启丢掉 `--screenshot`，exit 0 但无落盘（见函数注释）。
+    strip_compat_layer(&mut cmd);
     #[cfg(target_os = "windows")]
     {
         cmd.creation_flags(0x0800_0000);
@@ -1154,11 +1174,12 @@ async fn render_job(store: Arc<ShareStore>, job_id: String) {
             Err(e) => format!("<list failed: {e}>"),
         };
         tracing::warn!(
-            "share edge screenshot failed: status={} html_url={} png_exists={} temp_entries=[{}] stdout=[{}] stderr=[{}]",
+            "share edge screenshot failed: status={} html_url={} png_exists={} temp_entries=[{}] inherited_compat_layer=[{}] stdout=[{}] stderr=[{}]",
             output.status,
             html_url,
             png_path.exists(),
             entries,
+            inherited_compat_layer,
             stdout_tail,
             stderr_tail,
         );

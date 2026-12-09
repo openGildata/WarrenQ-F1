@@ -82,9 +82,12 @@ use store::WorkspaceStore;
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    // 未显式设 `RUST_LOG` 时默认 `info`：原来 `from_default_env()` 在桌面壳（不传 RUST_LOG）
+    // 下只放 ERROR，`tracing::warn!` 一律被丢弃 —— 安装包里「Edge 后台截图失败，请重试」
+    // 这类故障在 `log/` 里查不到任何线索。显式设置 RUST_LOG 仍然优先。
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(env_filter).init();
 
     // 进程级 rustls CryptoProvider：reqwest 走 ring（rustls-tls）、feishu-ws 走 aws-lc-rs，
     // 两者特性统一后 rustls 无法自动判定，`tokio-tungstenite` 的 `ClientConfig::builder()`
