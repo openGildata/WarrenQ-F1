@@ -6,6 +6,9 @@
 //! `GET /api/channels/weixin/accounts`、`DELETE /api/channels/weixin/accounts/{account_id}`。
 //! 飞书：`POST/GET /api/channels/feishu/accounts`、`DELETE /api/channels/feishu/accounts/{account_id}`。
 //! 企微：`POST/GET /api/channels/wecom/accounts`、`DELETE /api/channels/wecom/accounts/{account_id}`。
+//! 钉钉：`POST/GET /api/channels/dingtalk/accounts`、`DELETE /api/channels/dingtalk/accounts/{account_id}`。
+//! 邮箱：`GET/POST /api/channels/email/config`（SMTP 发信配置，密码永不回显）、
+//! `GET /api/channels/email/binding` + `POST /api/channels/email/code` + `POST /api/channels/email/verify` + `DELETE /api/channels/email/binding`。
 
 use axum::{
     extract::{Path, State},
@@ -122,6 +125,18 @@ pub async fn channel_webhook(
             Ok(m) => return dispatch(s, m).await,
             Err(e) => return err(StatusCode::BAD_REQUEST, e),
         }
+    }
+    if kind == ChannelKind::Dingtalk {
+        match crate::channels::dingtalk::parse_dingtalk_webhook(&body) {
+            Ok(m) => return dispatch(s, m).await,
+            Err(e) => return err(StatusCode::BAD_REQUEST, e),
+        }
+    }
+    if kind == ChannelKind::Email {
+        return err(
+            StatusCode::BAD_REQUEST,
+            "email is outbound-only: no inbound webhook (use cron/push to send)",
+        );
     }
     // 兜底：未知形状按通用调试处理（理论不可达，防御）。
     let msg = IMMessage {
@@ -378,6 +393,7 @@ async fn dispatch(s: AppState, msg: IMMessage) -> axum::response::Response {
             if kind == ChannelKind::Feishu
                 || kind == ChannelKind::Lark
                 || kind == ChannelKind::Wecom
+                || kind == ChannelKind::Dingtalk
             {
                 s.channels.proactive_send(kind, &chat_id, &reply.text).await;
                 s.channels
@@ -394,5 +410,207 @@ async fn dispatch(s: AppState, msg: IMMessage) -> axum::response::Response {
             err(StatusCode::BAD_GATEWAY, e)
         }
         Err(e) => err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+/// `POST /api/channels/dingtalk/accounts`：`{clientId, clientSecret}` 校验落盘并起 Stream，返回公开账号。
+pub async fn create_dingtalk_account(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    if s.auth.check(&headers).is_err() {
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let str_of = |keys: &[&str]| -> String {
+        for k in keys {
+            if let Some(v) = body.get(*k).and_then(|v| v.as_str()) {
+                if !v.trim().is_empty() {
+                    return v.trim().to_string();
+                }
+            }
+        }
+        String::new()
+    };
+    let client_id = str_of(&["clientId", "client_id", "appKey", "app_key"]);
+    let client_secret = str_of(&["clientSecret", "client_secret", "appSecret", "app_secret"]);
+    match s
+        .channels
+        .register_dingtalk(&client_id, &client_secret)
+        .await
+    {
+        Ok(acc) => Json(acc).into_response(),
+        Err(e) => err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+/// `GET /api/channels/dingtalk/accounts`：公开账号列表（无 secret）。
+pub async fn list_dingtalk_accounts(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if s.auth.check(&headers).is_err() {
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    Json(s.channels.list_dingtalk_accounts().await).into_response()
+}
+
+/// `DELETE /api/channels/dingtalk/accounts/{account_id}`：解绑（Stream 自停，token 缓存同步清理）。
+pub async fn delete_dingtalk_account(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Path(account_id): Path<String>,
+) -> impl IntoResponse {
+    if s.auth.check(&headers).is_err() {
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    if s.channels.delete_dingtalk_account(account_id.trim()).await {
+        Json(serde_json::json!({"ok": true})).into_response()
+    } else {
+        err(StatusCode::NOT_FOUND, "account not found")
+    }
+}
+
+/// `GET /api/channels/email/config`：SMTP 公开配置（无密码）。
+pub async fn get_email_config(State(s): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    if s.auth.check(&headers).is_err() {
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    Json(s.channels.email_smtp_public().await).into_response()
+}
+
+/// `POST /api/channels/email/config`：`{host, port, secure, user, pass, fromName?}` 校验连通后落盘。
+pub async fn set_email_config(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    if s.auth.check(&headers).is_err() {
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let str_of = |keys: &[&str]| -> String {
+        for k in keys {
+            if let Some(v) = body.get(*k).and_then(|v| v.as_str()) {
+                if !v.trim().is_empty() {
+                    return v.trim().to_string();
+                }
+            }
+        }
+        String::new()
+    };
+    let host = str_of(&["host"]);
+    let user = str_of(&["user", "username"]);
+    let pass = str_of(&["pass", "password"]);
+    let from_name = {
+        let v = str_of(&["fromName", "from_name", "fromname"]);
+        if v.is_empty() {
+            None
+        } else {
+            Some(v)
+        }
+    };
+    // 端口：非法/越界一律 400，不能 `as u16` 静默截断（70000 -> 4464）。
+    let port = match body.get("port") {
+        None | Some(serde_json::Value::Null) => 587,
+        Some(v) => match v.as_u64() {
+            Some(n) if (1..=65535).contains(&n) => n as u16,
+            _ => {
+                return err(
+                    StatusCode::BAD_REQUEST,
+                    "port 必须是 1-65535 的整数",
+                )
+            }
+        },
+    };
+    let secure = body
+        .get("secure")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| {
+            body.get("secure")
+                .and_then(|v| v.as_str())
+                .map(|s| s == "true" || s == "1")
+                .unwrap_or(false)
+        });
+    match s
+        .channels
+        .set_email_smtp(&host, port, secure, &user, &pass, from_name)
+        .await
+    {
+        Ok(cfg) => Json(cfg).into_response(),
+        Err(e) => err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+/// `GET /api/channels/email/binding`：已验证收件邮箱（0/1）。
+pub async fn get_email_binding(State(s): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    if s.auth.check(&headers).is_err() {
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    match s.channels.email_binding().await {
+        Some(b) => Json(b).into_response(),
+        None => err(StatusCode::NOT_FOUND, "email not bound"),
+    }
+}
+
+/// `POST /api/channels/email/code`：`{email}` 发 6 位验证码（SMTP 必须已配）。
+pub async fn send_email_code(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    if s.auth.check(&headers).is_err() {
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let email = body
+        .get("email")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    match s.channels.email_send_code(&email).await {
+        Ok(()) => Json(serde_json::json!({"ok": true})).into_response(),
+        Err(e) => err(StatusCode::BAD_GATEWAY, e),
+    }
+}
+
+/// `POST /api/channels/email/verify`：`{email, code}` 校验后绑定（覆盖式单条）。
+pub async fn verify_email_binding(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<serde_json::Value>,
+) -> impl IntoResponse {
+    if s.auth.check(&headers).is_err() {
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    let email = body
+        .get("email")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let code = body
+        .get("code")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    match s.channels.email_verify_and_bind(&email, &code).await {
+        Ok(b) => Json(b).into_response(),
+        Err(e) => err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+/// `DELETE /api/channels/email/binding`：解绑收件邮箱。
+pub async fn delete_email_binding(
+    State(s): State<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if s.auth.check(&headers).is_err() {
+        return err(StatusCode::UNAUTHORIZED, "unauthorized");
+    }
+    if s.channels.delete_email_binding().await {
+        Json(serde_json::json!({"ok": true})).into_response()
+    } else {
+        err(StatusCode::NOT_FOUND, "email not bound")
     }
 }

@@ -124,6 +124,8 @@ function channelLabel(raw: string): string {
   if (v === "wecom" || v === "qywx" || v === "wecom-app" || v === "wecom_app") return "企业微信";
   if (v === "weixin" || v === "openclaw-weixin" || v === "wechat" || v === "wx") return "微信";
   if (v === "feishu" || v === "lark") return "飞书";
+  if (v === "dingtalk" || v === "ding" || v === "dd") return "钉钉";
+  if (v === "email") return "邮箱";
   if (v === "webhook") return "webhook";
   return "";
 }

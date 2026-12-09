@@ -1,6 +1,6 @@
 //! channels 域类型：源 `src/channels/ids.ts + registry.ts + channel-config.ts` 的 Rust 平替。
 //!
-//! 收 `feishu/lark/wecom/weixin/mock` 五值，`telegram` 明确拒绝（本期不做）。
+//! 收 `feishu/lark/wecom/weixin/dingtalk/email/mock` 七值，`telegram` 明确拒绝（本期不做）。
 //! `weixin` 源为 `extensions/openclaw-weixin`（个人微信扫码渠道），本期只做 webhook 最小闭环。
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,8 @@ pub enum ChannelKind {
     Lark,
     Wecom,
     Weixin,
+    Dingtalk,
+    Email,
     Mock,
 }
 
@@ -25,6 +27,8 @@ impl ChannelKind {
             "lark" => Ok(Self::Lark),
             "wecom" => Ok(Self::Wecom),
             "weixin" | "wechat" => Ok(Self::Weixin),
+            "dingtalk" | "ding" | "dd" => Ok(Self::Dingtalk),
+            "email" => Ok(Self::Email),
             "mock" => Ok(Self::Mock),
             "telegram" => {
                 Err("unsupported platform: telegram is disabled in this build".to_string())
@@ -40,6 +44,8 @@ impl ChannelKind {
             Self::Lark => "lark",
             Self::Wecom => "wecom",
             Self::Weixin => "weixin",
+            Self::Dingtalk => "dingtalk",
+            Self::Email => "email",
             Self::Mock => "mock",
         }
     }
@@ -49,13 +55,15 @@ impl ChannelKind {
         format!("im_{}", self.as_str())
     }
 
-    /// 渠道对话初始名：`xx小Q`（`weixin/wechat→微信小Q、feishu/lark→飞书小Q、wecom→企微小Q、mock→模拟小Q`）。
+    /// 渠道对话初始名：`xx小Q`（`weixin/wechat→微信小Q、feishu/lark→飞书小Q、wecom→企微小Q、dingtalk→钉钉小Q、email→邮箱小Q、mock→模拟小Q`）。
     /// 只在建线程时写一次（`thread/name/set`），之后用户改名/AI 标题优先。
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Weixin => "微信小Q",
             Self::Feishu | Self::Lark => "飞书小Q",
             Self::Wecom => "企微小Q",
+            Self::Dingtalk => "钉钉小Q",
+            Self::Email => "邮箱小Q",
             Self::Mock => "模拟小Q",
         }
     }
@@ -145,6 +153,15 @@ pub struct ChannelStatus {
     /// 已配置企微账号数（`GET /api/channels/wecom/accounts` 明细）。
     #[serde(default)]
     pub wecom_accounts: usize,
+    /// 已配置钉钉账号数（`GET /api/channels/dingtalk/accounts` 明细）。
+    #[serde(default)]
+    pub dingtalk_accounts: usize,
+    /// 邮箱 SMTP 是否已配置（`GET /api/channels/email/config` 明细）。
+    #[serde(default)]
+    pub email_configured: bool,
+    /// 已验证收件邮箱数（`GET /api/channels/email/binding` 明细，0/1）。
+    #[serde(default)]
+    pub email_bindings: usize,
     /// 渠道内 IM 授权开关：`true=prompt`（`Y/N/YS/NS`），`false=deny` 一律拒绝。
     /// 对应 `CODEX_CHANNELS_APPROVAL` / `--channels-approval`。
     #[serde(default)]

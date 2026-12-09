@@ -122,11 +122,80 @@ fn has_job_name(jobs: &[CronJob], name: &str, excluded_id: Option<&str>) -> bool
         .any(|job| Some(job.id.as_str()) != excluded_id && job.name.trim() == name)
 }
 
+/// 读取任务表：**逐条**解析，单条字段漂移只丢那一条并留日志，绝不整表清零。
+///
+/// 旧实现是 `serde_json::from_slice::<Vec<CronJob>>(&bytes).unwrap_or_default()`：
+/// 文件里只要出现一个不认识的字段值（例如手写 `delivery.mode:"email"`），
+/// 整表解析失败 → 静默读成空表 → 下一次 `insert/replace/remove` 把空表写回盘，
+/// 全部定时任务永久丢失且全程零日志。改为逐条容错 + 出错先备份原文件。
 fn load_jobs(file: &Path) -> Vec<CronJob> {
     let Ok(bytes) = std::fs::read(file) else {
         return Vec::new();
     };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    let value = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(v) => v,
+        Err(err) => {
+            let backup = backup_corrupt(file);
+            tracing::error!(
+                "cron jobs {} 不是合法 JSON，本次按空表加载（原文件保持原样，备份：{}）：{err}",
+                file.display(),
+                backup
+            );
+            return Vec::new();
+        }
+    };
+    let Some(items) = value.as_array() else {
+        let backup = backup_corrupt(file);
+        tracing::error!(
+            "cron jobs {} 顶层不是数组，本次按空表加载（原文件保持原样，备份：{}）",
+            file.display(),
+            backup
+        );
+        return Vec::new();
+    };
+    let mut out: Vec<CronJob> = Vec::with_capacity(items.len());
+    let mut skipped = 0usize;
+    for (idx, item) in items.iter().enumerate() {
+        match serde_json::from_value::<CronJob>(item.clone()) {
+            Ok(job) => out.push(job),
+            Err(err) => {
+                skipped += 1;
+                let name = item
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("<unknown>");
+                tracing::error!(
+                    "cron job #{idx}（{name}）字段无法识别，已跳过（其余任务正常加载）：{err}"
+                );
+            }
+        }
+    }
+    if skipped > 0 {
+        let backup = backup_corrupt(file);
+        tracing::error!(
+            "cron jobs {} 有 {skipped}/{} 条无法识别，已备份原文到 {}（后续写盘会丢弃这些条目，请据此修复或重建）",
+            file.display(),
+            items.len(),
+            backup
+        );
+    }
+    out
+}
+
+/// 把可能损坏/含未知字段的 JSON 原文复制一份 `.recover-<ms>.json`，返回备份路径（失败返回 "-"）。
+fn backup_corrupt(file: &Path) -> String {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let backup = file.with_extension(format!("recover-{stamp}.json"));
+    match std::fs::copy(file, &backup) {
+        Ok(_) => backup.display().to_string(),
+        Err(err) => {
+            tracing::warn!("备份 {} 失败：{err}", file.display());
+            "-".to_string()
+        }
+    }
 }
 
 fn save_jobs(file: &Path, jobs: &[CronJob]) -> Result<(), String> {
@@ -273,7 +342,19 @@ fn load_runs(file: &Path) -> Vec<RunLogEntry> {
     let Ok(bytes) = std::fs::read(file) else {
         return Vec::new();
     };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+    match serde_json::from_slice::<Vec<RunLogEntry>>(&bytes) {
+        Ok(list) => list,
+        Err(err) => {
+            // 运行日志可丢但不该静默：留日志 + 备份，避免排障时误判“从没跑过”。
+            let backup = backup_corrupt(file);
+            tracing::error!(
+                "cron run log {} 解析失败，本次按空日志加载（原文备份：{}）：{err}",
+                file.display(),
+                backup
+            );
+            Vec::new()
+        }
+    }
 }
 
 fn silent_scheduled_miss(entry: &RunLogEntry) -> bool {
@@ -317,6 +398,58 @@ mod tests {
             "schedule": {"kind": "every", "everyMs": 60_000},
             "payload": {"kind": "agentTurn", "message": "test"}
         }))
+    }
+
+    /// 单条字段损坏不能连坐整表：坏的那条跳过 + 备份原文，其余任务照常加载。
+    #[tokio::test]
+    async fn corrupt_job_does_not_wipe_whole_table() -> Result<(), Box<dyn std::error::Error>> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("cron.json");
+        let good = serde_json::to_value(test_job("ok", "好任务")?)?;
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!([
+                good.clone(),
+                // `enabled` 类型写错（历史手改）→ 该条反序列化失败
+                {"id": "bad", "name": "坏任务", "enabled": "yes",
+                 "schedule": {"kind": "every", "everyMs": 60_000},
+                 "payload": {"kind": "agentTurn", "message": "x"}}
+            ]))?,
+        )?;
+        let jobs = load_jobs(&path);
+        assert_eq!(jobs.len(), 1, "坏条目被跳过，好任务必须留下");
+        assert_eq!(jobs[0].id, "ok");
+        // 备份原文不能丢：便于人工修复
+        let backups: Vec<_> = std::fs::read_dir(temp.path())?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("recover-"))
+            .collect();
+        assert!(!backups.is_empty(), "损坏文件必须留备份: {backups:?}");
+        // 关键回归：后续写盘不会把「本来就读不到」当成真相清空——好任务仍在
+        let store = CronStore::new(path);
+        assert_eq!(store.list().await.len(), 1);
+        Ok(())
+    }
+
+    /// `delivery.mode` 出现未知取值（手写 `"email"`）时整条任务仍可反序列化。
+    #[test]
+    fn unknown_delivery_mode_keeps_job() -> Result<(), Box<dyn std::error::Error>> {
+        let job: CronJob = serde_json::from_value(json!({
+            "id": "m",
+            "name": "未知模式",
+            "enabled": true,
+            "createdAtMs": 1_000,
+            "updatedAtMs": 1_000,
+            "schedule": {"kind": "every", "everyMs": 60_000},
+            "payload": {"kind": "agentTurn", "message": "test"},
+            "delivery": {"mode": "email", "to": "a@b.com"}
+        }))?;
+        assert_eq!(
+            job.delivery.as_ref().map(|d| d.mode),
+            Some(super::super::types::DeliveryMode::Unknown)
+        );
+        Ok(())
     }
 
     #[tokio::test]

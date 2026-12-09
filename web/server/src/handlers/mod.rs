@@ -40,11 +40,13 @@ pub mod zd_login;
 
 pub use artifacts::list_recent_files;
 pub use channels::{
-    channel_webhook, channels_status, create_feishu_account, create_wecom_account,
-    delete_feishu_account, delete_wecom_account, delete_weixin_account, get_binding as get_channel_binding,
-    list_bindings as list_channel_bindings, list_feishu_accounts, list_wecom_accounts,
-    list_weixin_accounts, update_binding_cwd as update_channel_binding_cwd, weixin_poll_qr, weixin_start_qr,
-    weixin_verify_qr,
+    channel_webhook, channels_status, create_dingtalk_account, create_feishu_account,
+    create_wecom_account, delete_dingtalk_account, delete_email_binding, delete_feishu_account,
+    delete_wecom_account, delete_weixin_account, get_binding as get_channel_binding,
+    get_email_binding, get_email_config, list_bindings as list_channel_bindings,
+    list_dingtalk_accounts, list_feishu_accounts, list_wecom_accounts, list_weixin_accounts,
+    send_email_code, set_email_config, update_binding_cwd as update_channel_binding_cwd,
+    verify_email_binding, weixin_poll_qr, weixin_start_qr, weixin_verify_qr,
 };
 pub use config::api_config;
 pub use cron::{

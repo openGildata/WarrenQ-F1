@@ -19,6 +19,8 @@ export function channelDisplayName(platform?: string | null): string {
   if (p === "weixin" || p === "wechat") return "微信小Q";
   if (p === "feishu" || p === "lark") return "飞书小Q";
   if (p === "wecom") return "企微小Q";
+  if (p === "dingtalk" || p === "ding" || p === "dd") return "钉钉小Q";
+  if (p === "email") return "邮箱小Q";
   if (p === "mock") return "模拟小Q";
   return "小Q";
 }

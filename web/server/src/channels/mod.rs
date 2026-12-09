@@ -5,6 +5,10 @@
 
 pub mod approval;
 pub mod binding_store;
+pub mod dingtalk;
+pub mod dingtalk_accounts;
+pub mod email;
+pub mod email_store;
 pub mod feishu;
 pub mod feishu_accounts;
 pub mod mock;
@@ -23,6 +27,9 @@ use futures::{SinkExt, StreamExt};
 
 pub use approval::{ApprovalHub, ApprovalReply, APPROVAL_WAIT_SECS};
 pub use binding_store::BindingStore;
+pub use dingtalk::DingtalkService;
+pub use dingtalk_accounts::DingtalkAccountPublic;
+pub use email::EmailService;
 pub use feishu::FeishuService;
 pub use feishu_accounts::FeishuAccountPublic;
 pub use types::{Binding, ChannelKind, ChannelStatus, IMMessage};
@@ -44,6 +51,14 @@ enum CronDestination {
     Wecom {
         account: String,
         chat: String,
+    },
+    Dingtalk {
+        account: String,
+        chat: String,
+    },
+    Email {
+        to: String,
+        subject: Option<String>,
     },
     Weixin {
         base: String,
@@ -121,12 +136,18 @@ pub struct ChannelManager {
     weixin: Arc<WeixinService>,
     feishu: Arc<FeishuService>,
     wecom: Arc<WecomService>,
+    dingtalk: Arc<DingtalkService>,
+    email: Arc<EmailService>,
     approvals: Arc<ApprovalHub>,
     /// `true` = 渠道内 IM 文本人工授权（`Y/N/YS/NS`）；`false` = 旧语义一律拒绝。
     /// 由 `CODEX_CHANNELS_APPROVAL=prompt|1|true` 显式开启，默认 `deny` 保现状。
     approval_prompt: bool,
     /// `{CODEX_HOME}`：headless 建 thread 时解析默认 `modelProvider` 用（见 `infra::model_provider`）。
     codex_home: PathBuf,
+    /// 已起常驻监听器的账号集合（`dingtalk:<account>`/`feishu:<account>`/`wecom:<account>`/
+    /// `weixin:<account>`）。重复点"连接"不能再起一条：钉钉/企微同凭据多连接会互相踢下线，
+    /// 飞书会收到重复事件。账号删除后由监听循环自行移除，允许重新注册再起。
+    monitors: Arc<tokio::sync::Mutex<HashSet<String>>>,
 }
 
 impl ChannelManager {
@@ -145,6 +166,14 @@ impl ChannelManager {
             http_client.clone(),
         ));
         let wecom = Arc::new(WecomService::new(channels_file.clone()));
+        let dingtalk = Arc::new(DingtalkService::new(
+            channels_file.clone(),
+            http_client.clone(),
+        ));
+        let email = Arc::new(EmailService::new(
+            channels_file.clone(),
+            http_client.clone(),
+        ));
         // 默认读 env；`main.rs` 会用 `ServerConfig.channels_approval` 覆盖（单一来源仍是 env/CLI）。
         let approval_prompt = approval::approval_prompt_from_env();
         Self {
@@ -156,10 +185,23 @@ impl ChannelManager {
             weixin,
             feishu,
             wecom,
+            dingtalk,
+            email,
             approvals: Arc::new(ApprovalHub::new()),
             approval_prompt,
             codex_home,
+            monitors: Arc::new(tokio::sync::Mutex::new(HashSet::new())),
         }
+    }
+
+    /// 原子登记"该账号已有常驻监听器"；已存在返回 false（调用方不再起第二条）。
+    async fn claim_monitor(&self, key: &str) -> bool {
+        self.monitors.lock().await.insert(key.to_string())
+    }
+
+    /// 注销登记（监听循环退出/账号删除时调用）。
+    async fn release_monitor(&self, key: &str) {
+        self.monitors.lock().await.remove(key);
     }
 
     pub fn with_approval_prompt(mut self, v: bool) -> Self {
@@ -167,18 +209,20 @@ impl ChannelManager {
         self
     }
 
-    /// 常驻任务：微信 `getUpdates` + 飞书 WS + 企微 WS（各账号删除即停）。
+    /// 常驻任务：微信 `getUpdates` + 飞书 WS + 企微 WS + 钉钉 Stream（各账号删除即停）。
     pub fn spawn(&self) {
         let this = self.clone();
         tokio::spawn(async move {
             let w = this.weixin.list_public().await;
             let f = this.feishu.list_public().await;
             let c = this.wecom.list_public().await;
+            let d = this.dingtalk.list_public().await;
             tracing::info!(
-                "channels manager spawned (weixin={} feishu={} wecom={})",
+                "channels manager spawned (weixin={} feishu={} wecom={} dingtalk={})",
                 w.len(),
                 f.len(),
-                c.len()
+                c.len(),
+                d.len()
             );
             for a in w {
                 this.spawn_weixin_account(a.account_id);
@@ -189,6 +233,9 @@ impl ChannelManager {
             for a in c {
                 this.spawn_wecom_account(a.account_id);
             }
+            for a in d {
+                this.spawn_dingtalk_account(a.account_id);
+            }
         });
     }
 
@@ -196,7 +243,14 @@ impl ChannelManager {
     pub fn spawn_weixin_account(&self, account_id: String) {
         let this = self.clone();
         tokio::spawn(async move {
+            let key = format!("weixin:{account_id}");
+            if !this.claim_monitor(&key).await {
+                // 已有常驻监听器：同凭据再起一条会互相踢下线/重复收事件，直接忽略。
+                tracing::info!("weixin monitor already running, skip spawn account={account_id}");
+                return;
+            }
             this.weixin_monitor_loop(account_id).await;
+            this.release_monitor(&key).await;
         });
     }
 
@@ -311,7 +365,13 @@ impl ChannelManager {
                         let ctok = self.weixin.get_context_token(&account_id, &from).await;
                         if let Err(e) = self
                             .weixin
-                            .send_texts(&base_url, token.as_deref(), &from, ctok.as_deref(), &reply.text)
+                            .send_texts(
+                                &base_url,
+                                token.as_deref(),
+                                &from,
+                                ctok.as_deref(),
+                                &reply.text,
+                            )
                             .await
                         {
                             tracing::warn!("weixin send failed to={from}: {e}");
@@ -370,7 +430,11 @@ impl ChannelManager {
     }
 
     pub async fn delete_weixin_account(&self, account_id: &str) -> bool {
-        self.weixin.remove_account(account_id).await
+        let existed = self.weixin.remove_account(account_id).await;
+        // 立刻释放监听器登记：删除后马上重新注册同一账号时能正常起连接，
+        // 旧循环靠 `get_internal(...).is_none()` 自行退出。
+        self.release_monitor(&format!("weixin:{account_id}")).await;
+        existed
     }
 
     // ── 飞书账号（handlers 薄透传，注册成功即起 WS 常驻） ──
@@ -390,14 +454,25 @@ impl ChannelManager {
     }
 
     pub async fn delete_feishu_account(&self, account_id: &str) -> bool {
-        self.feishu.remove_account(account_id).await
+        let existed = self.feishu.remove_account(account_id).await;
+        // 立刻释放监听器登记：删除后马上重新注册同一账号时能正常起连接，
+        // 旧循环靠 `get_internal(...).is_none()` 自行退出。
+        self.release_monitor(&format!("feishu:{account_id}")).await;
+        existed
     }
 
     /// 为单个飞书账号起 WS 常驻（`feishu-ws` 长连接，账号删除即停）。
     pub fn spawn_feishu_account(&self, account_id: String) {
         let this = self.clone();
         tokio::spawn(async move {
+            let key = format!("feishu:{account_id}");
+            if !this.claim_monitor(&key).await {
+                // 已有常驻监听器：同凭据再起一条会互相踢下线/重复收事件，直接忽略。
+                tracing::info!("feishu monitor already running, skip spawn account={account_id}");
+                return;
+            }
             this.feishu_monitor_loop(account_id).await;
+            this.release_monitor(&key).await;
         });
     }
 
@@ -561,14 +636,25 @@ impl ChannelManager {
     }
 
     pub async fn delete_wecom_account(&self, account_id: &str) -> bool {
-        self.wecom.remove_account(account_id).await
+        let existed = self.wecom.remove_account(account_id).await;
+        // 立刻释放监听器登记：删除后马上重新注册同一账号时能正常起连接，
+        // 旧循环靠 `get_internal(...).is_none()` 自行退出。
+        self.release_monitor(&format!("wecom:{account_id}")).await;
+        existed
     }
 
     /// 为单个企微账号起 WS 常驻（账号删除即停）。
     pub fn spawn_wecom_account(&self, account_id: String) {
         let this = self.clone();
         tokio::spawn(async move {
+            let key = format!("wecom:{account_id}");
+            if !this.claim_monitor(&key).await {
+                // 已有常驻监听器：同凭据再起一条会互相踢下线/重复收事件，直接忽略。
+                tracing::info!("wecom monitor already running, skip spawn account={account_id}");
+                return;
+            }
             this.wecom_monitor_loop(account_id).await;
+            this.release_monitor(&key).await;
         });
     }
 
@@ -816,6 +902,283 @@ impl ChannelManager {
         }
     }
 
+    // ── 钉钉账号（handlers 薄透传，注册成功即起 Stream 常驻） ──
+
+    pub async fn register_dingtalk(
+        &self,
+        client_id: &str,
+        client_secret: &str,
+    ) -> Result<DingtalkAccountPublic, String> {
+        let acc = self.dingtalk.register(client_id, client_secret).await?;
+        self.spawn_dingtalk_account(acc.account_id.clone());
+        Ok(acc)
+    }
+
+    pub async fn list_dingtalk_accounts(&self) -> Vec<DingtalkAccountPublic> {
+        self.dingtalk.list_public().await
+    }
+
+    pub async fn delete_dingtalk_account(&self, account_id: &str) -> bool {
+        let existed = self.dingtalk.remove_account(account_id).await;
+        // 立刻释放监听器登记：删除后马上重新注册同一账号时能正常起连接，
+        // 旧循环靠 `get_internal(...).is_none()` 自行退出。
+        self.release_monitor(&format!("dingtalk:{account_id}")).await;
+        existed
+    }
+
+    /// 为单个钉钉账号起 Stream 常驻（账号删除即停）。
+    pub fn spawn_dingtalk_account(&self, account_id: String) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            let key = format!("dingtalk:{account_id}");
+            if !this.claim_monitor(&key).await {
+                // 已有常驻监听器：同凭据再起一条会互相踢下线/重复收事件，直接忽略。
+                tracing::info!("dingtalk monitor already running, skip spawn account={account_id}");
+                return;
+            }
+            this.dingtalk_monitor_loop(account_id).await;
+            this.release_monitor(&key).await;
+        });
+    }
+
+    /// 钉钉 Stream 常驻：`gateway/connections/open` 取 endpoint → WS 建连 →
+    /// `SYSTEM ping` 回 pong、`EVENT` 即时 ACK、CALLBACK(TOPIC_ROBOT) 回执并解析跑 turn → REST 真发。
+    async fn dingtalk_monitor_loop(&self, account_id: String) {
+        loop {
+            if self.dingtalk.get_internal(&account_id).await.is_none() {
+                tracing::info!("dingtalk monitor stopped (account removed) account={account_id}");
+                break;
+            }
+            let ws_url = match self.dingtalk.gateway_endpoint(&account_id).await {
+                Ok(u) => u,
+                Err(e) => {
+                    tracing::warn!("dingtalk monitor {account_id} gateway open failed: {e}");
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                    continue;
+                }
+            };
+            if let Err(e) = self.dingtalk_monitor_once(&account_id, &ws_url).await {
+                tracing::warn!("dingtalk monitor {account_id} stopped: {e}");
+                if e.contains("auth") || e.contains("401") || e.contains("403") {
+                    return;
+                }
+            }
+            if self.dingtalk.get_internal(&account_id).await.is_none() {
+                tracing::info!("dingtalk monitor stopped (account removed) account={account_id}");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    }
+
+    async fn dingtalk_monitor_once(&self, account_id: &str, ws_url: &str) -> Result<(), String> {
+        use futures::{SinkExt, StreamExt};
+        let (ws, _) = tokio_tungstenite::connect_async(ws_url)
+            .await
+            .map_err(|e| format!("dingtalk dial: {e}"))?;
+        let (mut sink, mut stream) = ws.split();
+        tracing::info!("dingtalk monitor started account={account_id}");
+        loop {
+            if self.dingtalk.get_internal(account_id).await.is_none() {
+                return Ok(());
+            }
+            let msg = stream.next().await;
+            let Some(msg) = msg else {
+                return Err("dingtalk stream closed".to_string());
+            };
+            let msg = msg.map_err(|e| format!("dingtalk stream recv: {e}"))?;
+            let txt = match msg {
+                tokio_tungstenite::tungstenite::Message::Text(t) => t.to_string(),
+                tokio_tungstenite::tungstenite::Message::Ping(p) => {
+                    let _ = sink
+                        .send(tokio_tungstenite::tungstenite::Message::Pong(p))
+                        .await;
+                    continue;
+                }
+                _ => continue,
+            };
+            let v: serde_json::Value =
+                serde_json::from_str(&txt).unwrap_or(serde_json::Value::Null);
+            match dingtalk::classify_stream_frame(&v) {
+                dingtalk::StreamFrame::SystemPing(frame) => {
+                    let resp = dingtalk::build_ping_response(&frame);
+                    let text = serde_json::to_string(&resp).unwrap_or_default();
+                    if !text.is_empty() {
+                        let _ = sink
+                            .send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
+                            .await;
+                    }
+                }
+                dingtalk::StreamFrame::SystemDisconnect => {
+                    return Err("dingtalk server disconnect".to_string());
+                }
+                dingtalk::StreamFrame::SystemConnected
+                | dingtalk::StreamFrame::SystemRegistered
+                | dingtalk::StreamFrame::SystemKeepalive
+                | dingtalk::StreamFrame::Unknown => {}
+                dingtalk::StreamFrame::Event(ev) => {
+                    // EVENT 即时 ACK（对齐 SDK `onEvent`：code 200 + echo）。
+                    let mid = ev
+                        .get("headers")
+                        .and_then(|h| h.get("messageId"))
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("");
+                    if !mid.trim().is_empty() {
+                        let ack = dingtalk::build_event_ack(mid, &ev);
+                        let text = serde_json::to_string(&ack).unwrap_or_default();
+                        if !text.is_empty() {
+                            let _ = sink
+                                .send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
+                                .await;
+                        }
+                    }
+                }
+                dingtalk::StreamFrame::Callback {
+                    topic,
+                    message_id,
+                    data,
+                    ..
+                } => {
+                    // CALLBACK 先回执（对齐 SDK `socketCallBackResponse`），再按 topic 分发。
+                    if !message_id.trim().is_empty() {
+                        let resp = dingtalk::build_callback_response(&message_id);
+                        let text = serde_json::to_string(&resp).unwrap_or_default();
+                        if !text.is_empty() {
+                            let _ = sink
+                                .send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
+                                .await;
+                        }
+                    }
+                    if !dingtalk::is_robot_topic(&topic) {
+                        continue;
+                    }
+                    let robot = match dingtalk::parse_stream_robot_data(&data) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            tracing::warn!("dingtalk robot parse failed: {e}");
+                            continue;
+                        }
+                    };
+                    if robot.text.trim().is_empty() || robot.sender_id.trim().is_empty() {
+                        continue;
+                    }
+                    let im = robot.to_im_message(&message_id);
+                    // 本轮必须在**后台任务**里跑，不能内联 await：一轮 turn 可能几分钟，
+                    // 渠道内人工审批还能等 180s（总量上限 3600s），期间读循环不 poll
+                    // socket、不回 SYSTEM ping，钉钉会判定连接死亡并断开重连；同账号
+                    // 其他人的消息也会被整条堵住。飞书是 Handler 只投递 + 后台跑 turn，
+                    // 这里对齐同一范式。被动回复走 REST（`send_texts`），不依赖这条 WS。
+                    let this = self.clone();
+                    let account = account_id.to_string();
+                    tokio::spawn(async move {
+                        match this
+                            .handle_inbound_with_account(im.clone(), Some(account.clone()))
+                            .await
+                        {
+                            Ok(reply) => {
+                                if let Err(e) = this
+                                    .dingtalk
+                                    .send_texts(&account, &im.chat_id, &reply.text)
+                                    .await
+                                {
+                                    tracing::warn!("dingtalk send failed to={}: {e}", im.chat_id);
+                                }
+                                this.deliver_attachments(
+                                    ChannelKind::Dingtalk,
+                                    &im.chat_id,
+                                    Some(&account),
+                                    &reply.attachments,
+                                )
+                                .await;
+                            }
+                            Err(e) if e.starts_with("duplicate:") => {}
+                            Err(e) => {
+                                let _ = this
+                                    .dingtalk
+                                    .send_texts(
+                                        &account,
+                                        &im.chat_id,
+                                        &format!("处理失败：{e}"),
+                                    )
+                                    .await;
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    // ── 邮箱（handlers 薄透传，纯出站无常驻） ──
+
+    pub async fn email_smtp_public(&self) -> email_store::SmtpConfigPublic {
+        self.email.store().smtp_public().await
+    }
+
+    pub async fn set_email_smtp(
+        &self,
+        host: &str,
+        port: u16,
+        secure: bool,
+        user: &str,
+        pass: &str,
+        from_name: Option<String>,
+    ) -> Result<email_store::SmtpConfigPublic, String> {
+        // 留空不改：密码为空时复用已落盘密码（前端编辑页占位语义），无存量才报错。
+        let effective_pass = if pass.is_empty() {
+            self.email
+                .store()
+                .smtp_internal()
+                .await
+                .and_then(|s| s.pass)
+                .filter(|p| !p.trim().is_empty())
+                .ok_or_else(|| "SMTP 授权密码不能为空（首次配置必须填写）".to_string())?
+        } else {
+            pass.to_string()
+        };
+        EmailService::verify_smtp(host, port, secure, user, &effective_pass).await?;
+        self.email
+            .store()
+            .set_smtp(email_store::StoredSmtpConfig {
+                host: host.trim().to_string(),
+                port: if port == 0 { 587 } else { port },
+                secure,
+                user: user.trim().to_string(),
+                pass: Some(effective_pass),
+                from_name: from_name
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+            })
+            .await;
+        Ok(self.email.store().smtp_public().await)
+    }
+
+    pub async fn email_binding(&self) -> Option<email_store::EmailBinding> {
+        self.email.store().binding().await
+    }
+
+    pub async fn email_send_code(&self, email: &str) -> Result<(), String> {
+        self.email.send_code(email).await
+    }
+
+    pub async fn email_verify_and_bind(
+        &self,
+        email: &str,
+        code: &str,
+    ) -> Result<email_store::EmailBinding, String> {
+        if !email_store::is_valid_email(email) {
+            return Err("邮箱地址非法".to_string());
+        }
+        if !self.email.store().verify_code(email, code).await {
+            return Err("验证码错误或已过期".to_string());
+        }
+        Ok(self.email.store().set_binding(email).await)
+    }
+
+    pub async fn delete_email_binding(&self) -> bool {
+        self.email.store().clear_binding().await
+    }
+
     /// webhook 回调模式的真发兜底：用首个同平台账号向 `chat_id` 主动推送（WS 模式走常驻循环，不走这里）。
     /// 找不到账号时静默跳过（调试形状仍返回 reply，不阻断）。
     pub async fn proactive_send(&self, kind: ChannelKind, chat_id: &str, text: &str) {
@@ -835,6 +1198,18 @@ impl ChannelManager {
                     let _ = self.wecom.send_texts(&a.account_id, chat_id, text).await;
                 }
             }
+            ChannelKind::Dingtalk => {
+                let accs = self.dingtalk.list_public().await;
+                if let Some(a) = accs.first() {
+                    let _ = self.dingtalk.send_texts(&a.account_id, chat_id, text).await;
+                }
+            }
+            ChannelKind::Email => {
+                // 邮箱无 chat 语义：webhook 兜底直接发给已验证绑定邮箱（等价单发）。
+                if let Some(b) = self.email.store().binding().await {
+                    let _ = self.email.send_text(&b.email, None, text, &[]).await;
+                }
+            }
             _ => {}
         }
     }
@@ -847,12 +1222,14 @@ impl ChannelManager {
         chat_id: &str,
         attachments: &[PathBuf],
     ) {
-        self.deliver_attachments(kind, chat_id, None, attachments).await;
+        self.deliver_attachments(kind, chat_id, None, attachments)
+            .await;
     }
 
     /// 定时任务统一发送入口（对旧项目 `delivery-dispatch` 按通道真发的移植）。
-    /// `channel` 取 `feishu/lark/wecom/weixin`（`wechat/wx` 视为微信）；
+    /// `channel` 取 `feishu/lark/wecom/weixin/dingtalk/email`（`wechat/wx` 视为微信，`ding/dd` 视为钉钉）；
     /// `to`/`chat_id` 任一非空即为目标（微信侧为收信 user，取 `to` 优先、`chat_id` 兜底）；
+    /// `subject` 仅邮箱消费（定时=定时任务「x」执行完成/对话=会话标题，未传兜底「您的对话结果」）；
     /// `account_id` 缺省时取首个可用账号。返回 `Err` 时调用方记 `not-delivered` 并写明原因。
     pub async fn send_cron_text(
         &self,
@@ -861,14 +1238,17 @@ impl ChannelManager {
         chat_id: Option<&str>,
         account_id: Option<&str>,
         text: &str,
+        subject: Option<&str>,
     ) -> Result<(), String> {
         let destination = self
-            .resolve_cron_destination(channel, to, chat_id, account_id)
+            .resolve_cron_destination(channel, to, chat_id, account_id, subject)
             .await?;
         self.send_cron_text_to(&destination, text).await
     }
 
     /// 同一个已解析目标先收正文，再逐个收独立文件消息。
+    /// 邮箱例外：单封邮件携带全文 + 全部附件（源 `sendMediaBatch` 语义，避免 N 封拆分）。
+    #[allow(clippy::too_many_arguments)]
     pub async fn send_cron_content(
         &self,
         channel: &str,
@@ -877,10 +1257,23 @@ impl ChannelManager {
         account_id: Option<&str>,
         text: &str,
         files: &[PathBuf],
+        subject: Option<&str>,
     ) -> Result<CronSendResult, String> {
         let destination = self
-            .resolve_cron_destination(channel, to, chat_id, account_id)
+            .resolve_cron_destination(channel, to, chat_id, account_id, subject)
             .await?;
+        // 邮箱合并投递：正文 + 全部附件一封发出。
+        if let CronDestination::Email { to, subject } = &destination {
+            let mut result = CronSendResult::default();
+            result.record(
+                "正文+附件",
+                self.email
+                    .send_text(to, subject.as_deref(), text, files)
+                    .await
+                    .map_err(|e| format!("email 发送失败：{e}")),
+            );
+            return Ok(result);
+        }
         let mut result = CronSendResult::default();
         result.record("正文", self.send_cron_text_to(&destination, text).await);
         for file in files {
@@ -899,6 +1292,7 @@ impl ChannelManager {
         to: Option<&str>,
         chat_id: Option<&str>,
         account_id: Option<&str>,
+        subject: Option<&str>,
     ) -> Result<CronDestination, String> {
         let ch = channel.trim().to_lowercase();
         let dest = to
@@ -962,9 +1356,47 @@ impl ChannelManager {
                     context_token,
                 })
             }
-            "" => Err("缺少 channel：请填 feishu/wecom/weixin/webhook 之一".to_string()),
+            "dingtalk" | "ding" | "dd" => {
+                let chat = match dest {
+                    Some(c) => c.to_string(),
+                    None => self.last_chat_id_for("dingtalk").await.ok_or_else(|| {
+                        "dingtalk 缺少目标：请填 chatId/to，或先在该渠道发一条消息（自动取最近会话）"
+                            .to_string()
+                    })?,
+                };
+                let account = self
+                    .resolve_account_id("dingtalk", account_id, "dingtalk")
+                    .await?;
+                Ok(CronDestination::Dingtalk { account, chat })
+            }
+            "email" => {
+                let to = match dest {
+                    Some(c) => c.to_string(),
+                    None => self
+                        .email
+                        .store()
+                        .binding()
+                        .await
+                        .map(|b| b.email)
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| {
+                            "email 缺少目标：请填 to（收件邮箱），或先在渠道页绑定收件邮箱"
+                                .to_string()
+                        })?,
+                };
+                Ok(CronDestination::Email {
+                    to,
+                    subject: subject
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string()),
+                })
+            }
+            "" => Err(
+                "缺少 channel：请填 feishu/wecom/weixin/dingtalk/email/webhook 之一".to_string(),
+            ),
             other => Err(format!(
-                "不支持的推送通道：{other}（仅支持 feishu/wecom/weixin/webhook）"
+                "不支持的推送通道：{other}（仅支持 feishu/wecom/weixin/dingtalk/email/webhook）"
             )),
         }
     }
@@ -990,6 +1422,16 @@ impl ChannelManager {
                 .send_texts(account, chat, text)
                 .await
                 .map_err(|error| format!("wecom 发送失败：{error}")),
+            CronDestination::Dingtalk { account, chat } => self
+                .dingtalk
+                .send_texts(account, chat, text)
+                .await
+                .map_err(|error| format!("dingtalk 发送失败：{error}")),
+            CronDestination::Email { to, subject } => self
+                .email
+                .send_text(to, subject.as_deref(), text, &[])
+                .await
+                .map_err(|error| format!("email 发送失败：{error}")),
             CronDestination::Weixin {
                 base,
                 token,
@@ -1015,6 +1457,14 @@ impl ChannelManager {
             CronDestination::Wecom { account, chat } => {
                 self.wecom.send_file(account, chat, path).await
             }
+            CronDestination::Dingtalk { account, chat } => {
+                self.dingtalk.send_file(account, chat, path).await
+            }
+            CronDestination::Email { to, subject } => {
+                self.email
+                    .send_text(to, subject.as_deref(), "(见附件)", &[path.to_path_buf()])
+                    .await
+            }
             CronDestination::Weixin {
                 base,
                 token,
@@ -1032,7 +1482,8 @@ impl ChannelManager {
     ///
     /// `account_id` 为来源账号（`None` = webhook 兜底取首账号）。单个文件失败只
     /// warn 不中断（正文已送达，缺附件不影响主流程）；平台大小上限（飞书 30MB /
-    /// 企微 20MiB / 微信 64MB）由各 `send_file` 自查，超限同样只 warn。
+    /// 企微 20MiB / 微信 64MB / 钉钉 20MB）由各 `send_file` 自查，超限同样只 warn。
+    /// 邮箱无 IM 回复链路：附件随正文单封邮件发出（`send_text` 多附件语义）。
     async fn deliver_attachments(
         &self,
         kind: ChannelKind,
@@ -1050,7 +1501,10 @@ impl ChannelManager {
                 .unwrap_or_default();
             let result = match kind {
                 ChannelKind::Feishu | ChannelKind::Lark => {
-                    match self.resolve_account_id("feishu", account_id, "feishu").await {
+                    match self
+                        .resolve_account_id("feishu", account_id, "feishu")
+                        .await
+                    {
                         Ok(account) => self.feishu.send_file(&account, chat_id, path).await,
                         Err(e) => Err(e),
                     }
@@ -1061,9 +1515,31 @@ impl ChannelManager {
                         Err(e) => Err(e),
                     }
                 }
-                ChannelKind::Weixin => self
-                    .send_weixin_file(account_id, chat_id, path)
-                    .await,
+                ChannelKind::Weixin => self.send_weixin_file(account_id, chat_id, path).await,
+                ChannelKind::Dingtalk => {
+                    match self
+                        .resolve_account_id("dingtalk", account_id, "dingtalk")
+                        .await
+                    {
+                        Ok(account) => self.dingtalk.send_file(&account, chat_id, path).await,
+                        Err(e) => Err(e),
+                    }
+                }
+                ChannelKind::Email => {
+                    // 邮箱走单封多附件：这里逐个调 send_text 会拆多封，改为跳过由调用方合并。
+                    // IM 回复链路不会进 Email（无入站），定时链路走 send_cron_content 的 Email 分支合并发送。
+                    // 兜底：直接发单附件邮件。
+                    match self.email.store().binding().await {
+                        Some(b) => {
+                            self.email
+                                .send_text(&b.email, None, "见附件", std::slice::from_ref(path))
+                                .await
+                        }
+                        None => {
+                            Err("email missing recipient: no verified mailbox bound".to_string())
+                        }
+                    }
+                }
                 ChannelKind::Mock => continue,
             };
             if let Err(e) = result {
@@ -1147,6 +1623,13 @@ impl ChannelManager {
                 .into_iter()
                 .next()
                 .map(|a| a.account_id),
+            "dingtalk" => self
+                .dingtalk
+                .list_public()
+                .await
+                .into_iter()
+                .next()
+                .map(|a| a.account_id),
             _ => self
                 .feishu
                 .list_public()
@@ -1182,12 +1665,17 @@ impl ChannelManager {
     }
 
     pub async fn status_snapshot(&self) -> ChannelStatus {
+        let email_cfg = self.email.store().smtp_public().await;
+        let email_bound = self.email.store().binding().await.is_some();
         ChannelStatus {
             connected: true,
             bindings: self.store.count().await,
             weixin_accounts: self.weixin.list_public().await.len(),
             feishu_accounts: self.feishu.list_public().await.len(),
             wecom_accounts: self.wecom.list_public().await.len(),
+            dingtalk_accounts: self.dingtalk.list_public().await.len(),
+            email_configured: email_cfg.configured,
+            email_bindings: if email_bound { 1 } else { 0 },
             approval_prompt: self.approval_prompt,
             approval_pending: self.approvals.len().await,
             platforms: vec![
@@ -1195,6 +1683,8 @@ impl ChannelManager {
                 "lark".to_string(),
                 "wecom".to_string(),
                 "weixin".to_string(),
+                "dingtalk".to_string(),
+                "email".to_string(),
                 "mock".to_string(),
             ],
         }
@@ -1248,7 +1738,12 @@ impl ChannelManager {
 
     /// 渠道对话工作区解析：绑定优先，缺省回退默认工作区并保证目录存在（fail-open 只 warn）。
     fn resolve_channel_cwd(binding: &Binding) -> String {
-        if let Some(c) = binding.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(c) = binding
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let p = PathBuf::from(c);
             if p.is_absolute() {
                 if std::fs::create_dir_all(&p).is_ok() && p.is_dir() {
@@ -1405,11 +1900,15 @@ impl ChannelManager {
                         .await
                         .and_then(|b| b.cwd)
                         .unwrap_or_else(|| "(default)".to_string());
-                    return Ok(Some(format!("cwd={cur} (usage: /cwd <abs-path> | /cwd clear)")));
+                    return Ok(Some(format!(
+                        "cwd={cur} (usage: /cwd <abs-path> | /cwd clear)"
+                    )));
                 }
                 if arg.eq_ignore_ascii_case("clear") || arg.eq_ignore_ascii_case("default") {
                     match self.set_binding_cwd(&msg.chat_id, "").await {
-                        Ok(_) => Ok(Some("cwd cleared, next thread uses default workspace".to_string())),
+                        Ok(_) => Ok(Some(
+                            "cwd cleared, next thread uses default workspace".to_string(),
+                        )),
                         Err(e) => Ok(Some(format!("cwd clear failed: {e}"))),
                     }
                 } else {
@@ -1417,7 +1916,9 @@ impl ChannelManager {
                         Ok(nb) => {
                             // 工作区切换已自动重启对话，下条消息直接用新 cwd 建线程。
                             let cwd = nb.cwd.unwrap_or_else(|| "(default)".to_string());
-                            Ok(Some(format!("cwd set to {cwd}, restart to apply on next thread")))
+                            Ok(Some(format!(
+                                "cwd set to {cwd}, restart to apply on next thread"
+                            )))
                         }
                         Err(e) => Ok(Some(format!("cwd set failed: {e}"))),
                     }
@@ -1556,10 +2057,7 @@ impl ChannelManager {
         // `items_view = Summary`），`report_artifacts`/`fileChange` 不在通知里。
         // 所以产物必须回查`thread/read(includeTurns)` 拿全量 items；
         // 同一条连接还活着，先取再关。
-        let turn = match self
-            .read_full_turn(&mut conn, &thread_id, &turn_id)
-            .await
-        {
+        let turn = match self.read_full_turn(&mut conn, &thread_id, &turn_id).await {
             Some(full) => full,
             None => turn,
         };
@@ -1694,14 +2192,14 @@ impl ChannelManager {
                 if let Some(a) = acc {
                     return self.feishu.send_texts(a, chat_id, prompt).await;
                 }
-                self.send_cron_text(kind.as_str(), None, Some(chat_id), None, prompt)
+                self.send_cron_text(kind.as_str(), None, Some(chat_id), None, prompt, None)
                     .await
             }
             ChannelKind::Wecom => {
                 if let Some(a) = acc {
                     return self.wecom.send_texts(a, chat_id, prompt).await;
                 }
-                self.send_cron_text(kind.as_str(), None, Some(chat_id), None, prompt)
+                self.send_cron_text(kind.as_str(), None, Some(chat_id), None, prompt, None)
                     .await
             }
             ChannelKind::Weixin => {
@@ -1726,8 +2224,26 @@ impl ChannelManager {
                         )
                         .await;
                 }
-                self.send_cron_text(kind.as_str(), None, Some(chat_id), None, prompt)
+                self.send_cron_text(kind.as_str(), None, Some(chat_id), None, prompt, None)
                     .await
+            }
+            ChannelKind::Dingtalk => {
+                if let Some(a) = acc {
+                    return self.dingtalk.send_texts(a, chat_id, prompt).await;
+                }
+                self.send_cron_text(kind.as_str(), None, Some(chat_id), None, prompt, None)
+                    .await
+            }
+            ChannelKind::Email => {
+                // 邮箱无 IM 交互：审批提示改走邮件直发已验证绑定邮箱。
+                if let Some(b) = self.email.store().binding().await {
+                    return self
+                        .email
+                        .send_text(&b.email, Some("操作授权请求"), prompt, &[])
+                        .await
+                        .map_err(|e| format!("email 发送失败：{e}"));
+                }
+                Err("email missing recipient: no verified mailbox bound".to_string())
             }
             ChannelKind::Mock => Err("mock: no proactive channel for approval prompt".to_string()),
         }
@@ -1803,8 +2319,7 @@ impl ChannelManager {
                         .and_then(|x| x.as_str())
                         .unwrap_or("");
                     let scope_ok = (want_thread.is_empty() || want_thread == thread_id)
-                        && (want_turn.is_empty() || want_turn == turn_id
-                            || turn_id.is_empty());
+                        && (want_turn.is_empty() || want_turn == turn_id || turn_id.is_empty());
                     let grant = if scope_ok {
                         let b = self
                             .store
@@ -1818,9 +2333,7 @@ impl ChannelManager {
                     };
                     match grant {
                         Some(g) => {
-                            let _ = conn
-                                .send(serde_json::json!({"id": rid, "result": g}))
-                                .await;
+                            let _ = conn.send(serde_json::json!({"id": rid, "result": g})).await;
                         }
                         None => {
                             let _ = conn
@@ -2006,20 +2519,15 @@ impl ChannelConn {
                 serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
             if v.get("id").is_some() && v.get("method").is_some() {
                 let rid = v.get("id").cloned().unwrap_or(serde_json::Value::Null);
-                let reverse_method = v
-                    .get("method")
-                    .and_then(|m| m.as_str())
-                    .unwrap_or("");
+                let reverse_method = v.get("method").and_then(|m| m.as_str()).unwrap_or("");
                 // 工作区信任：turn/start 提前到达的 permissions 也按 cwd 放行。
                 if reverse_method == "item/permissions/requestApproval" {
                     let rparams = v.get("params").cloned().unwrap_or(serde_json::Value::Null);
-                    let grant = trusted_cwd
-                        .and_then(|cwd| approval::trusted_grant_for_cwd(&rparams, cwd));
+                    let grant =
+                        trusted_cwd.and_then(|cwd| approval::trusted_grant_for_cwd(&rparams, cwd));
                     match grant {
                         Some(g) => {
-                            let _ = self
-                                .send(serde_json::json!({"id": rid, "result": g}))
-                                .await;
+                            let _ = self.send(serde_json::json!({"id": rid, "result": g})).await;
                         }
                         None => {
                             let _ = self
@@ -2263,7 +2771,7 @@ mod tests {
     async fn cron_send_rejects_unknown_channel() {
         let m = temp_manager();
         let e = m
-            .send_cron_text("sms", Some("x"), None, None, "hi")
+            .send_cron_text("sms", Some("x"), None, None, "hi", None)
             .await
             .unwrap_err();
         assert!(e.contains("不支持"), "{e}");
@@ -2273,17 +2781,17 @@ mod tests {
     async fn cron_send_needs_dest_and_account_hints() {
         let m = temp_manager();
         let e = m
-            .send_cron_text("feishu", None, None, Some("acc-1"), "hi")
+            .send_cron_text("feishu", None, None, Some("acc-1"), "hi", None)
             .await
             .unwrap_err();
         assert!(e.contains("缺少目标"), "{e}");
         let e = m
-            .send_cron_text("weixin", Some("user-1"), None, None, "hi")
+            .send_cron_text("weixin", Some("user-1"), None, None, "hi", None)
             .await
             .unwrap_err();
         assert!(e.contains("无可用账号"), "{e}");
         let e = m
-            .send_cron_text("", Some("x"), None, None, "hi")
+            .send_cron_text("", Some("x"), None, None, "hi", None)
             .await
             .unwrap_err();
         assert!(e.contains("缺少 channel"), "{e}");
@@ -2347,7 +2855,10 @@ mod tests {
         let resolved = ChannelManager::resolve_channel_cwd(&b);
         assert_eq!(resolved, ws.to_string_lossy().to_string());
         // 非法相对路径拒绝写入。
-        assert!(m.set_binding_cwd("chat-cwd-1", "relative/path").await.is_err());
+        assert!(m
+            .set_binding_cwd("chat-cwd-1", "relative/path")
+            .await
+            .is_err());
         // 空=清空回默认：解析回退到默认工作区且为绝对路径。
         let cleared = m
             .set_binding_cwd("chat-cwd-1", "")
@@ -2381,12 +2892,18 @@ mod tests {
         let params = serde_json::json!({"permissions": {"fileSystem": {"write": [inside_s]}}});
         let grant = approval::trusted_grant_for_cwd(&params, &ws).expect("inside grant");
         assert_eq!(
-            grant.pointer("/permissions/fileSystem/write/0").and_then(|v| v.as_str()),
+            grant
+                .pointer("/permissions/fileSystem/write/0")
+                .and_then(|v| v.as_str()),
             Some(inside_s.as_str())
         );
         assert_eq!(grant.get("scope").and_then(|v| v.as_str()), Some("turn"));
         // 越界：同盘符外路径拒绝。
-        let outside = if cfg!(windows) { "C:\\Windows\\a.txt" } else { "/etc/a.txt" };
+        let outside = if cfg!(windows) {
+            "C:\\Windows\\a.txt"
+        } else {
+            "/etc/a.txt"
+        };
         // 若测试机恰好 ws 就在该盘，改用父目录之外绝对路径兜底。
         let outside_params =
             serde_json::json!({"permissions": {"fileSystem": {"write": [outside]}}});
@@ -2396,5 +2913,53 @@ mod tests {
             "permissions": {"network": {"enabled": true}, "fileSystem": {"write": [inside_s]}}
         });
         assert!(approval::trusted_grant_for_cwd(&net, &ws).is_none());
+    }
+
+    #[tokio::test]
+    async fn cron_dingtalk_needs_dest_and_account_hints() {
+        let m = temp_manager();
+        let e = m
+            .send_cron_text("dingtalk", None, None, Some("acc-1"), "hi", None)
+            .await
+            .unwrap_err();
+        assert!(e.contains("缺少目标"), "{e}");
+        let e = m
+            .send_cron_text("ding", Some("user:u1"), None, None, "hi", None)
+            .await
+            .unwrap_err();
+        assert!(e.contains("无可用账号"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn cron_email_needs_bound_or_explicit_to() {
+        let m = temp_manager();
+        // 无绑定且无 to：明确提示先绑定收件邮箱。
+        let e = m
+            .send_cron_text("email", None, None, None, "hi", None)
+            .await
+            .unwrap_err();
+        assert!(e.contains("收件邮箱"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn cron_email_destination_carries_subject() {
+        let m = temp_manager();
+        let d = m
+            .resolve_cron_destination(
+                "email",
+                Some("a@b.com"),
+                None,
+                None,
+                Some("定时任务「晨报」执行完成"),
+            )
+            .await
+            .expect("email dest");
+        match d {
+            CronDestination::Email { to, subject } => {
+                assert_eq!(to, "a@b.com");
+                assert_eq!(subject.as_deref(), Some("定时任务「晨报」执行完成"));
+            }
+            _ => panic!("want email"),
+        }
     }
 }

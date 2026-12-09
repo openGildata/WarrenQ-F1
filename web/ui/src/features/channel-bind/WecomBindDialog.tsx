@@ -8,6 +8,10 @@ import {
   postWecomAccount,
 } from "../../entities/channel/api";
 import type { WecomAccount } from "../../entities/channel/types";
+import { Button } from "../../shared/ui-kit/Button";
+import { Input } from "../../shared/ui-kit/Input";
+import { Loading } from "../../shared/ui-kit/Loading";
+import { Modal } from "../../shared/ui-kit/Modal";
 import "./channel-bind.css";
 
 export function WecomBindDialog({
@@ -103,55 +107,59 @@ export function WecomBindDialog({
   }
 
   return (
-    <div className="channel-register-dialog__backdrop" onClick={onClose}>
-      <div className="channel-register-dialog" onClick={(e) => e.stopPropagation()}>
-        <h3>企业微信集成</h3>
-        <div className="muted">
-          填智能机器人 Bot ID + 长连接 Secret 完成握手校验并启动 WS（收消息自动回复 markdown）。
-          同一 Bot 只保持一条长连接；secret 只存服务端。
-        </div>
+    <Modal
+      open
+      mode="info"
+      title="企业微信集成"
+      width="560px"
+      onCancel={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>关闭</Button>
+          <Button type="primary" loading={saving} disabled={saving || loading} onClick={() => void handleRegister()}>
+            {saving ? "校验连接中…" : "连接企微"}
+          </Button>
+        </>
+      }
+    >
+      <div className="channel-modal__body">
+        <p className="channel-modal__desc">
+          填智能机器人 Bot ID + 长连接 Secret 完成握手校验并启动 WS（收消息自动回复 markdown）。 同一 Bot 只保持一条长连接；secret 只存服务端。
+        </p>
         {loading ? (
-          <div className="muted">加载中…</div>
+          <Loading text="加载中…" />
         ) : (
           <>
-            <label>
-              Bot ID
-              <input value={botId} onChange={(e) => setBotId(e.target.value)} placeholder="企业微信 Bot ID" />
+            <label className="channel-modal__field">
+              <span>Bot ID</span>
+              <Input value={botId} placeholder="企业微信 Bot ID" onChange={({ value }) => setBotId(value)} />
             </label>
-            <label>
-              App Secret
-              <input
+            <label className="channel-modal__field">
+              <span>App Secret</span>
+              <Input
                 type="password"
                 value={secret}
-                onChange={(e) => setSecret(e.target.value)}
                 placeholder="长连接专用 Secret"
+                onChange={({ value }) => setSecret(value)}
               />
             </label>
             {accounts.length > 0 && (
-              <div className="channel-register-dialog__accounts">
+              <div className="channel-modal__accounts">
                 {accounts.map((a) => (
-                  <div key={a.accountId} className="channel-register-dialog__account-row">
+                  <div key={a.accountId} className="channel-modal__account-row">
                     <span>{a.botId ?? a.accountId}</span>
-                    <button type="button" onClick={() => void handleDelete(a.accountId)}>
+                    <Button size="small" onClick={() => void handleDelete(a.accountId)}>
                       解绑
-                    </button>
+                    </Button>
                   </div>
                 ))}
               </div>
             )}
             {error && <div className="error">{error}</div>}
-            {info && <div className="channel-register-dialog__reply">{info}</div>}
+            {info && <div className="channel-modal__reply">{info}</div>}
           </>
         )}
-        <div className="channel-register-dialog__actions">
-          <button type="button" onClick={onClose}>
-            关闭
-          </button>
-          <button type="button" className="primary" disabled={saving || loading} onClick={handleRegister}>
-            {saving ? "校验连接中…" : "连接企微"}
-          </button>
-        </div>
       </div>
-    </div>
+    </Modal>
   );
 }

@@ -10,7 +10,7 @@
 //!
 //! 执行期间的文件写权限请求由 Web 用户决定，其他反向请求拒绝。
 //!
-//! 投递：`none` 不投；`webhook` 逐个 HTTP POST（10s 超时）；`announce/feishu/wecom/weixin`
+//! 投递：`none` 不投；`webhook` 逐个 HTTP POST（10s 超时）；`announce/feishu/wecom/weixin/dingtalk/email`
 //! 走 `ChannelManager::send_cron_content` 投递正文和单独的产物文件；
 //! `targets[]` 非空时为唯一目标来源（对旧项目 `delivery-plan` 的移植），多目标逐个发聚合
 //! `delivered/partial/not-delivered`。
@@ -885,7 +885,7 @@ fn resolve_targets(job: &CronJob) -> (Vec<SendTarget>, Vec<String>) {
                             t.to
                         )),
                     },
-                    "feishu" | "lark" | "wecom" | "wecom-app" | "wecom_app" | "qywx" | "weixin" | "wechat" | "wx" => {
+                    "feishu" | "lark" | "wecom" | "wecom-app" | "wecom_app" | "qywx" | "weixin" | "wechat" | "wx" | "dingtalk" | "ding" | "dd" | "email" => {
                         targets.push(SendTarget::Im {
                             channel: ch,
                             to: opt_trim(t.to.as_ref()),
@@ -895,10 +895,10 @@ fn resolve_targets(job: &CronJob) -> (Vec<SendTarget>, Vec<String>) {
                         });
                     }
                     "announce" => errors.push(format!(
-                        "{label}: targets[] 内 channel=announce 无意义，请写具体通道（feishu/wecom/weixin/webhook）"
+                        "{label}: targets[] 内 channel=announce 无意义，请写具体通道（feishu/wecom/weixin/dingtalk/email/webhook）"
                     )),
                     other => errors.push(format!(
-                        "{label}: 不支持的推送通道：{other}（仅支持 feishu/wecom/weixin/webhook）"
+                        "{label}: 不支持的推送通道：{other}（仅支持 feishu/wecom/weixin/dingtalk/email/webhook）"
                     )),
                 }
             }
@@ -942,11 +942,15 @@ fn resolve_targets(job: &CronJob) -> (Vec<SendTarget>, Vec<String>) {
                 label: "delivery".to_string(),
             });
         }
+        DeliveryMode::Unknown => errors.push(
+            "未知投递模式：delivery.mode 取值无法识别（仅支持 announce/webhook/feishu/wecom/weixin），已跳过投递"
+                .to_string(),
+        ),
         DeliveryMode::Announce => {
             let ch = d.channel.as_deref().unwrap_or("").trim().to_lowercase();
             if ch.is_empty() {
                 errors.push(
-                    "announce 缺少 channel：请填 feishu/wecom/weixin 之一，并填 chatId/to"
+                    "announce 缺少 channel：请填 feishu/wecom/weixin/dingtalk/email 之一，并填 chatId/to"
                         .to_string(),
                 );
             } else if ch == "webhook" {
@@ -970,6 +974,10 @@ fn resolve_targets(job: &CronJob) -> (Vec<SendTarget>, Vec<String>) {
                 "weixin",
                 "wechat",
                 "wx",
+                "dingtalk",
+                "ding",
+                "dd",
+                "email",
             ]
             .contains(&ch.as_str())
             {
@@ -982,7 +990,7 @@ fn resolve_targets(job: &CronJob) -> (Vec<SendTarget>, Vec<String>) {
                 });
             } else {
                 errors.push(format!(
-                    "announce 不支持的通道：{ch}（仅支持 feishu/wecom/weixin/webhook）"
+                    "announce 不支持的通道：{ch}（仅支持 feishu/wecom/weixin/dingtalk/email/webhook）"
                 ));
             }
         }
@@ -1068,6 +1076,8 @@ async fn apply_delivery(
                 account_id,
                 label,
             } => {
+                // 邮件主题：源 `delivery-dispatch` 口径「定时任务「job.name」执行完成」（IM 通道忽略）。
+                let subject = format!("定时任务「{}」执行完成", job.name);
                 match ctx
                     .channels
                     .send_cron_content(
@@ -1077,6 +1087,7 @@ async fn apply_delivery(
                         account_id.as_deref(),
                         &text,
                         attachments,
+                        Some(&subject),
                     )
                     .await
                 {

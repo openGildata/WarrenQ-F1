@@ -3,7 +3,7 @@
 
 import { field } from "../../api/types";
 
-export type ChannelKind = "feishu" | "lark" | "wecom" | "weixin" | "mock";
+export type ChannelKind = "feishu" | "lark" | "wecom" | "weixin" | "dingtalk" | "email" | "mock";
 
 export type StaticChannelId = ChannelKind | "wechat";
 
@@ -24,6 +24,9 @@ export interface ChannelStatusSnapshot {
   weixinAccounts?: number;
   feishuAccounts?: number;
   wecomAccounts?: number;
+  dingtalkAccounts?: number;
+  emailConfigured?: boolean;
+  emailBindings?: number;
 }
 
 export interface WeixinAccount {
@@ -44,6 +47,26 @@ export interface WecomAccount {
   accountId: string;
   botId?: string;
   connected: boolean;
+}
+
+export interface DingtalkAccount {
+  accountId: string;
+  clientId?: string;
+  connected: boolean;
+}
+
+export interface EmailSmtpConfig {
+  host: string;
+  port: number;
+  secure: boolean;
+  userMasked: string;
+  fromName?: string;
+  configured: boolean;
+}
+
+export interface EmailBinding {
+  email: string;
+  verifiedAt: number;
 }
 
 export type WeixinQrStatus =
@@ -100,6 +123,22 @@ export const CHANNEL_CONFIGS: ChannelCardConfig[] = [
     order: 3,
     enabled: true,
   },
+  {
+    id: "dingtalk",
+    title: "钉钉集成",
+    description: "填 Client ID + Client Secret 建 Stream 长连接，收消息自动回复（AI Card 流式 + 普通消息降级，附件走 oapi 上传）。",
+    guideUrl: "/channels/dingtalk.html",
+    order: 4,
+    enabled: true,
+  },
+  {
+    id: "email",
+    title: "邮箱集成",
+    description: "配系统 SMTP 发信 + 验证收件邮箱，定时任务/对话结果单封多附件推送（纯出站，无入站）。",
+    guideUrl: "/channels/email.html",
+    order: 5,
+    enabled: true,
+  },
 ];
 
 export function listChannelConfigs(): ChannelCardConfig[] {
@@ -114,6 +153,9 @@ export function parseChannelStatus(raw: unknown): ChannelStatusSnapshot {
     weixinAccounts: field<number>(raw, "weixinAccounts", "weixin_accounts"),
     feishuAccounts: field<number>(raw, "feishuAccounts", "feishu_accounts"),
     wecomAccounts: field<number>(raw, "wecomAccounts", "wecom_accounts"),
+    dingtalkAccounts: field<number>(raw, "dingtalkAccounts", "dingtalk_accounts"),
+    emailConfigured: field<boolean>(raw, "emailConfigured", "email_configured"),
+    emailBindings: field<number>(raw, "emailBindings", "email_bindings"),
   };
 }
 
@@ -144,6 +186,33 @@ export function parseWecomAccounts(raw: unknown): WecomAccount[] {
     botId: field<string>(v, "botId", "bot_id"),
     connected: field<boolean>(v, "connected") ?? false,
   }));
+}
+
+export function parseDingtalkAccounts(raw: unknown): DingtalkAccount[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((v) => ({
+    accountId: field<string>(v, "accountId", "account_id") ?? "",
+    clientId: field<string>(v, "clientId", "client_id"),
+    connected: field<boolean>(v, "connected") ?? false,
+  }));
+}
+
+export function parseEmailSmtpConfig(raw: unknown): EmailSmtpConfig {
+  return {
+    host: field<string>(raw, "host") ?? "",
+    port: field<number>(raw, "port") ?? 587,
+    secure: field<boolean>(raw, "secure") ?? false,
+    userMasked: field<string>(raw, "userMasked", "user_masked") ?? "",
+    fromName: field<string>(raw, "fromName", "from_name"),
+    configured: field<boolean>(raw, "configured") ?? false,
+  };
+}
+
+export function parseEmailBinding(raw: unknown): EmailBinding | null {
+  if (!raw || typeof raw !== "object") return null;
+  const email = field<string>(raw, "email") ?? "";
+  if (!email) return null;
+  return { email, verifiedAt: field<number>(raw, "verifiedAt", "verified_at") ?? 0 };
 }
 
 export function parseChannelBindings(raw: unknown): ChannelBinding[] {

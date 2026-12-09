@@ -597,6 +597,7 @@ mod tests {
                 Some(&account.account_id),
                 "本轮结果",
                 &[path, directory.path().join("missing.pdf")],
+                None,
             )
             .await;
         server.abort();
