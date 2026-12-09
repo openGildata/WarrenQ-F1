@@ -664,6 +664,7 @@
   width: 100%;
   max-width: var(--chat-stream-max);
   margin: 0 auto;
+  padding: 0 8px;
   box-sizing: border-box;
 }
 

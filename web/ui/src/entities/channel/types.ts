@@ -135,7 +135,6 @@ export const CHANNEL_CONFIGS: ChannelCardConfig[] = [
     id: "email",
     title: "邮箱集成",
     description: "配系统 SMTP 发信 + 验证收件邮箱，定时任务/对话结果单封多附件推送（纯出站，无入站）。",
-    guideUrl: "/channels/email.html",
     order: 5,
     enabled: true,
   },
