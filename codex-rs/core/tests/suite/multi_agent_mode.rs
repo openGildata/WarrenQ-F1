@@ -12,11 +12,16 @@ use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::MULTI_AGENT_MODE_OPEN_TAG;
 use codex_protocol::protocol::ThreadSettingsOverrides;
 use codex_protocol::user_input::UserInput;
+use core_test_support::responses::ev_assistant_message;
 use core_test_support::responses::ev_completed;
+use core_test_support::responses::ev_function_call_with_namespace;
 use core_test_support::responses::ev_response_created;
+use core_test_support::responses::mount_response_once_match;
 use core_test_support::responses::mount_sse_once;
+use core_test_support::responses::mount_sse_once_match;
 use core_test_support::responses::mount_sse_sequence;
 use core_test_support::responses::sse;
+use core_test_support::responses::sse_response;
 use core_test_support::responses::start_mock_server;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_codex::test_codex;
@@ -24,9 +29,10 @@ use core_test_support::wait_for_event;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
+use std::time::Duration;
 use test_case::test_case;
 
-const NO_SPAWN_TEXT: &str = "Any earlier instruction enabling proactive multi-agent delegation no longer applies. Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work.";
+const NO_SPAWN_TEXT: &str = "Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work.";
 const PROACTIVE_TEXT: &str = "Proactive multi-agent delegation is active.";
 const CUSTOM_MODE_HINT_TEXT: &str = "Use the configured delegation policy.";
 const CATALOG_MODE_HINT_TEXT: &str = "Use the model catalog delegation policy.";
@@ -159,6 +165,39 @@ async fn ultra_reasoning_uses_highest_non_ultra_and_proactive_mode() -> Result<(
             count_containing(&texts, PROACTIVE_TEXT),
         ),
         (0, 1)
+    );
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn non_ultra_bundled_default_uses_tiered_proactive_mode() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let server = start_mock_server().await;
+    let response = mount_sse_once(
+        &server,
+        sse(vec![ev_response_created("resp-1"), ev_completed("resp-1")]),
+    )
+    .await;
+    let test = test_codex()
+        .with_config(configure_multi_agent_v2)
+        .build(&server)
+        .await?;
+
+    submit_turn(&test.codex, "hello", Some(ReasoningEffort::High)).await?;
+
+    let input = response.single_request().input();
+    let texts = developer_texts(&input);
+    assert_eq!(
+        (
+            count_containing(&texts, PROACTIVE_TEXT),
+            count_containing(&texts, "classify the task by size"),
+            count_containing(&texts, NO_SPAWN_TEXT),
+            count_containing(&texts, "Leaf task gate"),
+            count_containing(&texts, "Anti-duplicate"),
+        ),
+        (1, 1, 0, 0, 0)
     );
 
     Ok(())
@@ -480,7 +519,7 @@ async fn changing_configured_mode_hint_to_empty_emits_no_update() -> Result<()> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn live_mode_change_appends_mode_without_reappending_usage_hint() -> Result<()> {
+async fn non_ultra_after_proactive_keeps_mode_without_reappending_usage_hint() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
@@ -535,7 +574,7 @@ async fn live_mode_change_appends_mode_without_reappending_usage_hint() -> Resul
             count_containing(&second_texts, PROACTIVE_TEXT),
             count_containing(&second_texts, NO_SPAWN_TEXT),
         ),
-        (1, 1, 1),
+        (1, 1, 0),
     );
     test.codex.ensure_rollout_materialized().await;
     test.codex.flush_rollout().await?;
@@ -552,16 +591,13 @@ async fn live_mode_change_appends_mode_without_reappending_usage_hint() -> Resul
                 .cloned()
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        recorded_modes,
-        [json!("proactive"), json!("explicitRequestOnly")]
-    );
+    assert_eq!(recorded_modes, [json!("proactive")]);
 
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn leaving_ultra_after_cold_resume_emits_explicit_mode() -> Result<()> {
+async fn leaving_ultra_after_cold_resume_stays_proactive() -> Result<()> {
     skip_if_no_network!(Ok(()));
 
     let server = start_mock_server().await;
@@ -612,7 +648,7 @@ async fn leaving_ultra_after_cold_resume_emits_explicit_mode() -> Result<()> {
             count_containing(&texts, NO_SPAWN_TEXT),
             count_containing(&texts, PROACTIVE_TEXT),
         ),
-        (2, 1, 1)
+        (1, 0, 1)
     );
 
     Ok(())
@@ -646,6 +682,126 @@ async fn ultra_on_multi_agent_v1_uses_highest_non_ultra_without_mode_instruction
     let input = request.input();
     let texts = developer_texts(&input);
     assert_eq!(count_containing(&texts, MULTI_AGENT_MODE_OPEN_TAG), 0);
+
+    Ok(())
+}
+
+fn request_body_contains(req: &wiremock::Request, needle: &str) -> bool {
+    String::from_utf8_lossy(&req.body).contains(needle)
+}
+
+/// The completion gate must keep the turn alive while a spawned sub-agent is
+/// still running: the parent tries to finish early, gets the gate reminder,
+/// waits via wait_agent, and only then gives its final answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn completion_gate_waits_for_running_subagent_before_final() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    const SPAWN_PROMPT: &str = "gate spawn please";
+    const CHILD_TASK: &str = "gate child task xyz";
+    const SPAWN_CALL_ID: &str = "gate-spawn-call";
+    const WAIT_CALL_ID: &str = "gate-wait-call";
+
+    let server = start_mock_server().await;
+    let _spawn_turn = mount_sse_once_match(
+        &server,
+        move |req: &wiremock::Request| request_body_contains(req, SPAWN_PROMPT),
+        sse(vec![
+            ev_response_created("resp-spawn"),
+            ev_function_call_with_namespace(
+                SPAWN_CALL_ID,
+                "collaboration",
+                "spawn_agent",
+                &json!({
+                    "task_name": "worker",
+                    "title": "Worker task",
+                    "message": CHILD_TASK,
+                    "fork_turns": "none",
+                })
+                .to_string(),
+            ),
+            ev_completed("resp-spawn"),
+        ]),
+    )
+    .await;
+    // The child answers slowly so it is still running when the parent first
+    // tries to finish.
+    let _child_turn = mount_response_once_match(
+        &server,
+        move |req: &wiremock::Request| {
+            request_body_contains(req, CHILD_TASK) && !request_body_contains(req, SPAWN_CALL_ID)
+        },
+        sse_response(sse(vec![
+            ev_response_created("resp-child"),
+            ev_assistant_message("msg-child", "child result"),
+            ev_completed("resp-child"),
+        ]))
+        .set_delay(Duration::from_secs(3)),
+    )
+    .await;
+    let _premature_final = mount_sse_once_match(
+        &server,
+        move |req: &wiremock::Request| {
+            request_body_contains(req, SPAWN_CALL_ID)
+                && !request_body_contains(req, "Sub-agent completion gate")
+                && !request_body_contains(req, WAIT_CALL_ID)
+        },
+        sse(vec![
+            ev_response_created("resp-premature"),
+            ev_assistant_message("msg-premature", "premature done"),
+            ev_completed("resp-premature"),
+        ]),
+    )
+    .await;
+    let gate_turn = mount_sse_once_match(
+        &server,
+        move |req: &wiremock::Request| request_body_contains(req, "Sub-agent completion gate"),
+        sse(vec![
+            ev_response_created("resp-gate"),
+            ev_function_call_with_namespace(
+                WAIT_CALL_ID,
+                "collaboration",
+                "wait_agent",
+                &json!({ "timeout_ms": 60_000 }).to_string(),
+            ),
+            ev_completed("resp-gate"),
+        ]),
+    )
+    .await;
+    let _final_turn = mount_sse_once_match(
+        &server,
+        move |req: &wiremock::Request| request_body_contains(req, WAIT_CALL_ID),
+        sse(vec![
+            ev_response_created("resp-final"),
+            ev_assistant_message("msg-final", "integrated child result"),
+            ev_completed("resp-final"),
+        ]),
+    )
+    .await;
+
+    let test = test_codex()
+        .with_config(|config| {
+            configure_multi_agent_v2(config);
+            config
+                .features
+                .enable(Feature::Collab)
+                .expect("test config should allow feature update");
+        })
+        .build_with_auto_env(&server)
+        .await?;
+
+    submit_turn(&test.codex, SPAWN_PROMPT, /*effort*/ None).await?;
+
+    let gate_request = gate_turn.single_request();
+    let gate_body = gate_request.body_json().to_string();
+    assert!(
+        gate_body.contains("Sub-agent completion gate"),
+        "gate reminder should reach the model: {gate_body}"
+    );
+    assert!(
+        gate_body.contains("/root/worker"),
+        "gate reminder should name the running sub-agent: {gate_body}"
+    );
 
     Ok(())
 }

@@ -200,7 +200,7 @@ async fn cold_root_resume_overlaps_child_reads_and_applies_identities_in_graph_o
             prompt,
             call_id,
             "spawn_agent",
-            &json!({ "message": task, "task_name": name, "agent_type": ROLE_NAME, "fork_turns": "none" })
+            &json!({ "message": task, "task_name": name, "title": "Worker task", "agent_type": ROLE_NAME, "fork_turns": "none" })
                 .to_string(),
         )
         .await;

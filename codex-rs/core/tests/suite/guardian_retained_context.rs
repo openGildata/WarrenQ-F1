@@ -830,7 +830,7 @@ async fn standalone_fork_retains_inherited_user_instructions(
             sse(vec![
                 ev_function_call_with_namespace(
                     "spawn", "collaboration", "spawn_agent",
-                    &json!({"task_name": "worker", "message": "Inspect the project.", "fork_turns": "all"}).to_string(),
+                    &json!({"task_name": "worker", "title": "Worker task", "message": "Inspect the project.", "fork_turns": "all"}).to_string(),
                 ),
                 ev_completed("spawn-response"),
             ]),
@@ -1059,7 +1059,7 @@ async fn forked_parent_instructions_do_not_become_local_authorization(
                 "collaboration",
                 "spawn_agent",
                 &json!({
-                    "task_name": "worker",
+                    "task_name": "worker", "title": "Worker task",
                     "message": "Inspect without publishing.",
                     "fork_turns": "all",
                 })
@@ -1308,7 +1308,7 @@ async fn retained_answers_cross_real_session_boundaries(
     // Full-history delegation must not turn parent-local answers into child-local facts.
     let mut created = test.thread_manager.subscribe_thread_created();
     let arguments = json!({
-        "task_name": "worker",
+        "task_name": "worker", "title": "Worker task",
         "message": "Inspect without publishing.",
         "fork_turns": "all",
     });

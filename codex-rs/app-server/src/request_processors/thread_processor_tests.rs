@@ -1005,6 +1005,7 @@ mod thread_processor_behavior_tests {
                 agent_path: None,
                 agent_nickname: None,
                 agent_role: None,
+                agent_title: None,
             }),
             thread_source: Some(codex_protocol::protocol::ThreadSource::Subagent),
             agent_nickname: Some("atlas".to_string()),
@@ -1148,6 +1149,7 @@ mod thread_processor_behavior_tests {
                 agent_path: None,
                 agent_nickname: None,
                 agent_role: None,
+                agent_title: None,
             }))?;
 
         let summary = summary_from_state_db_metadata(

@@ -16,6 +16,7 @@ import {
   type ModelProvider,
 } from "../../entities/config/types";
 import { Button, Modal } from "../../shared/ui-kit";
+import { openStaticPage } from "../../shared/lib/openStaticPage";
 import "./model-config.css";
 
 interface FormState {
@@ -91,7 +92,8 @@ export function ModelConfigPage() {
 
   const applyPreset = (key: string): void => {
     if (key === "custom") {
-      setForm((f) => ({ ...f, preset: key }));
+      setForm(EMPTY_FORM);
+      setFormError("");
       return;
     }
     const p = PRESET_PROVIDERS.find((x) => x.key === key);
@@ -341,9 +343,13 @@ export function ModelConfigPage() {
           )}
           {!editingId && form.preset !== "custom" && PROVIDER_DOC_URLS[form.preset] && (
             <p className="muted">
-              <a href={PROVIDER_DOC_URLS[form.preset]} target="_blank" rel="noreferrer">
+              <button
+                type="button"
+                className="model-form__doc-link"
+                onClick={() => openStaticPage(PROVIDER_DOC_URLS[form.preset])}
+              >
                 查看{form.preset}官方文档
-              </a>
+              </button>
               （key 获取与模型名以官方为准）
             </p>
           )}

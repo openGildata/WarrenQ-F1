@@ -21,5 +21,7 @@ export type {
 } from "./DropdownSelect";
 export { Tooltip } from "./Tooltip";
 export type { TooltipProps, TooltipPlacement } from "./Tooltip";
+export { Toast } from "./Toast";
+export type { ToastProps, ToastKind } from "./Toast";
 export { CaretDownIcon, CheckIcon, SearchIcon, FolderIcon } from "./icons";
 export type { KitIconProps } from "./icons";

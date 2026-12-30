@@ -19,6 +19,8 @@ export function channelDisplayName(platform?: string | null): string {
   if (p === "weixin" || p === "wechat") return "微信小Q";
   if (p === "feishu" || p === "lark") return "飞书小Q";
   if (p === "wecom") return "企微小Q";
+  if (p === "dingtalk" || p === "ding" || p === "dd") return "钉钉小Q";
+  if (p === "email") return "邮箱小Q";
   if (p === "mock") return "模拟小Q";
   return "小Q";
 }
@@ -51,6 +53,20 @@ export async function listChannelBindings(): Promise<ChannelBinding[]> {
     return out;
   } catch {
     return [];
+  }
+}
+
+/** 绑定工作区写入：cwd 为空=清空回默认，需绝对路径。 */
+export async function updateChannelBindingCwd(chatId: string, cwd: string): Promise<ChannelBinding | null> {
+  try {
+    const body: unknown = await requestJson<unknown>(
+      "PUT",
+      `/api/channels/bindings/${encodeURIComponent(chatId)}/cwd`,
+      { cwd },
+    );
+    return toBinding(body);
+  } catch {
+    return null;
   }
 }
 

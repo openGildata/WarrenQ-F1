@@ -42,6 +42,7 @@ async fn handle_interrupt_agent(
         ..
     } = invocation;
     let arguments = function_arguments(payload)?;
+    reject_leaf_management_call(&turn, "interrupt_agent")?;
     let args: InterruptAgentArgs = parse_arguments(&arguments)?;
     let agent_id = resolve_agent_target(&session, &turn, &args.target).await?;
     analytics.set_receiver(agent_id);
@@ -68,6 +69,7 @@ async fn handle_interrupt_agent(
             id: call_id,
             agent_thread_id: agent_id,
             agent_path,
+            agent_title: snapshot.metadata().agent_title.clone(),
             kind: SubAgentActivityKind::Interrupted,
         },
     )

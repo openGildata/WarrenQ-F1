@@ -18,7 +18,7 @@ A `.docx` is a ZIP archive of XML files. Choose your approach by task:
 
 ## Creating with docx-js — gotchas
 
-`docx` is preinstalled — do not run `npm install` first; write the script and `require('docx')` directly. Only if that require fails: `npm install docx`. The model knows the API; these are the footguns:
+`docx` (npm) is **not** bundled with this skill — do not assume it is preinstalled. Probe first: `node -e "require('docx')"`. Only if that fails, install it into this skill's directory (never into the user's workspace), then load it from there — e.g. run the install with the skill directory as cwd (`npm install docx`) and in your script `require('<this skill's directory>/node_modules/docx')`, or set `NODE_PATH` to `<this skill's directory>/node_modules` before running node. The model knows the API; these are the footguns:
 
 - **Page size defaults to A4.** For US Letter set `page: { size: { width: 12240, height: 15840 } }` (DXA; 1440 = 1″).
 - **Landscape:** pass portrait dimensions and `orientation: PageOrientation.LANDSCAPE` — docx-js swaps width/height internally.
@@ -35,26 +35,49 @@ A `.docx` is a ZIP archive of XML files. Choose your approach by task:
 
 ## Verify the output
 
-After writing a `.docx`, render it and look at it:
+After writing a `.docx`, verify it. Preferred — render it and look at it:
 
 ```bash
-zip -d output.docx '*/' >/dev/null || true   # drop the ZIP's folder entries: Word has refused a file that has them when opened through a cloud co-editing service
 python scripts/office/soffice.py --headless --convert-to pdf output.docx
 pdftoppm -jpeg -r 100 output.pdf page
 ls page-*.jpg   # then Read the images
 ```
 
+```powershell
+python scripts\office\soffice.py --headless --convert-to pdf output.docx
+pdftoppm -jpeg -r 100 output.pdf page
+Get-ChildItem page-*.jpg   # then Read the images
+```
+
 `pdftoppm` zero-pads page numbers to the width of the page count (`page-01.jpg`…`page-12.jpg`).
+
+**On Windows without LibreOffice or Poppler** (the common case on clean user machines; note `soffice` may exist under `Program Files\LibreOffice\program\` even when not on PATH — `scripts/office/soffice.py` probes those locations first): do not skip verification and do not claim you looked at a rendering. Fall back to structural verification instead:
+
+1. `python scripts/office/validate.py output.docx` — XSD and package checks; fix anything it reports. If it fails only on `w:zoom` missing the required `w:percent` attribute (python-docx's default template emits `<w:zoom w:val="bestFit"/>`), re-run with `--auto-repair` — it backfills `w:percent="100"` and rewrites the file.
+2. Read the content back from the package to confirm it is present and well-formed, e.g. extract `word/document.xml` with Python's `zipfile` and check your text is in it.
+3. State plainly in your reply that visual rendering was unavailable on this machine and verification was structural only.
+
+### Verification workflow
+
+Run the checks in this order:
+
+1. Structural check first: `python scripts/office/validate.py output.docx` (with `--auto-repair` for the `w:zoom` case above), then read the text back from `word/document.xml` and confirm the expected content is present. Text-only corrections end here: extract the updated text and compare it with the intended wording, with no rendering step.
+2. Rendering is a separate step from building the document. The export / TOC update runs after the build as its own command with a timeout, and leftover WINWORD/soffice processes are cleared before a timed-out render is retried.
+3. First visual pass: a contact sheet of all pages. `python scripts/office/render_qa.py output.docx` renders the pages, writes `contact-*.png` sheets (12 pages each, labeled) and a `summary.json` with the page count and the text length of every page. Sparse pages are where layout defects usually sit — orphaned headings, split tables, stranded captions — so the full-resolution page image is opened for the pages the contact sheet flags.
+4. Every defect from the first pass goes into one list (page, defect, fix) and the fixes are applied in a single edit round, followed by a rebuild and re-render. A defect that survives two rounds gets a structural fix — `keep_together`/`keepNext`, allowing the table to break across pages, or a section break — instead of further font-size and spacing tweaks. After two full rebuild/render rounds, whatever remains is listed in the reply.
+5. A content-only change (a corrected figure, a reworded sentence) leaves pagination where it was: re-check the affected page and its neighbours instead of re-rendering the whole document page by page.
+
+When you re-pack a `.docx` yourself (see Editing), write a file-only ZIP (no folder entries) — Word has refused a file with folder entries when opened through a cloud co-editing service.
 
 ## Editing existing documents
 
 Legacy `.doc` files must be converted first: `python scripts/office/soffice.py --headless --convert-to docx file.doc`.
 
 ```bash
-python3 -c "import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall('unpacked')" doc.docx   # not unzip, which restores symlinks — docx from external parties is untrusted
+python -c "import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall('unpacked')" doc.docx   # not unzip, which restores symlinks — docx from external parties is untrusted
 python scripts/merge_runs.py unpacked/   # coalesce fragmented runs so text is findable
 # edit unpacked/word/document.xml in place — do NOT reformat or pretty-print
-(cd unpacked && rm -f ../out.docx && zip -XrDy ../out.docx .)
+python -c "import pathlib,zipfile; src=pathlib.Path('unpacked'); out=pathlib.Path('out.docx'); out.unlink(missing_ok=True); z=zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED); [z.write(p, p.relative_to(src).as_posix()) for p in sorted(src.rglob('*')) if p.is_file()]; z.close()"   # re-pack the unpacked files only (no folder entries, no stale parts from a previous out.docx); works identically in pwsh and bash
 python scripts/office/validate.py out.docx --original doc.docx   # XSD checks; --auto-repair fixes common issues
 # redlining? add --author "<the name you redlined under>" to check every edit is tracked
 ```
@@ -89,4 +112,4 @@ The script writes `comments.xml`, `commentsExtended.xml`, `commentsIds.xml`, `co
 
 ## Dependencies
 
-`docx` (npm, preinstalled — install only if `require('docx')` fails) · `pandoc` · LibreOffice (`soffice`) · `pdftoppm` (Poppler)
+`docx` (npm — not bundled: probe with `node -e "require('docx')"`, install into this skill's directory only if it fails, never into the user's workspace) · `pandoc` (optional, for reading content) · LibreOffice (`soffice`, optional — only for rendering/conversion; `scripts/office/soffice.py` also probes the standard Windows install location) · `pdftoppm` (Poppler, optional — visual verification only) · `render_qa.py` bundles render → page images → contact sheet (PyMuPDF or pdftoppm for rasterising, Pillow for the contact sheet)

@@ -1,6 +1,7 @@
 use crate::sandboxing::SandboxPermissions;
 use crate::shell::Shell;
 use crate::shell::ShellInvocation;
+use crate::shell::ShellType;
 use crate::shell::get_shell_by_model_provided_path;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolOutput;
@@ -145,8 +146,20 @@ pub(crate) fn get_command(
     } else {
         (requested_shell, None)
     };
+    // PowerShell 防护（与 5.1/7 代版本无关）：双层嵌套与 python -c 内嵌引号是确定性坏味道，
+    // 当场拒绝并回传正确写法；分号串联改写为带退出码守卫的语句序列，防止前步失败被末步的 0 掩盖。
+    let script = if shell.shell_type == ShellType::PowerShell {
+        if let Some(reason) =
+            codex_shell_command::powershell::check_powershell_script_smells(&args.cmd)
+        {
+            return Err(reason);
+        }
+        codex_shell_command::powershell::rewrite_powershell_semicolon_chain(&args.cmd)
+    } else {
+        args.cmd.clone()
+    };
     Ok(ResolvedCommand {
-        command: shell.derive_exec_args(&args.cmd, use_login_shell),
+        command: shell.derive_exec_args(&script, use_login_shell),
         shell: ShellInvocation {
             shell,
             use_login_shell,

@@ -898,7 +898,7 @@ async fn tool_search_returns_deferred_v1_multi_agent_tools() -> Result<()> {
     assert!(
         !first_request_body
             .to_string()
-            .contains("### When to delegate vs. do the subtask yourself"),
+            .contains("### Designing delegated subtasks"),
         "deferred v1 multi-agent guidance should stay out of initial developer context"
     );
 
@@ -928,11 +928,10 @@ async fn tool_search_returns_deferred_v1_multi_agent_tools() -> Result<()> {
         .get("description")
         .and_then(Value::as_str)
         .expect("spawn_agent description should be present");
-    assert!(description.contains(
-        "Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work."
-    ));
+    assert!(description.contains("Classify before delegating"));
+    assert!(!description.contains("Do not spawn sub-agents unless"));
     assert!(description.contains("### Designing delegated subtasks"));
-    assert!(description.contains("### When to delegate vs. do the subtask yourself"));
+    assert!(description.contains("### After you delegate"));
 
     Ok(())
 }

@@ -975,6 +975,7 @@ mod tests {
             stream_options: None,
             include: vec!["reasoning.encrypted_content".to_string()],
             service_tier: Some("priority".to_string()),
+            max_output_tokens: None,
             prompt_cache_key: Some("cache-key".to_string()),
             text: None,
             access_programs: Some(

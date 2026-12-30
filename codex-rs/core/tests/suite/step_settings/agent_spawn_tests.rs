@@ -19,6 +19,7 @@ async fn spawn_inherits_captured_settings_after_a_turn_update(
     let mut spawn_arguments = json!({ "message": "Complete the delegated task." });
     let namespace = if multi_agent_v2 {
         spawn_arguments["task_name"] = json!("worker");
+        spawn_arguments["title"] = json!("Worker task");
         spawn_arguments["fork_turns"] = json!("none");
         "collaboration"
     } else {

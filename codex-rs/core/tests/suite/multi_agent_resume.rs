@@ -184,7 +184,7 @@ async fn cold_root_resume_restores_agent_identity_and_role_on_followup() -> Resu
     let server = start_mock_server().await;
     let spawn_args = serde_json::to_string(&json!({
         "message": INITIAL_TASK,
-        "task_name": "worker",
+        "task_name": "worker", "title": "Worker task",
         "agent_type": ROLE_NAME,
         "fork_turns": "none",
     }))?;
@@ -216,7 +216,7 @@ async fn cold_root_resume_restores_agent_identity_and_role_on_followup() -> Resu
                 NESTED_CALL_ID,
                 COLLABORATION_NAMESPACE,
                 "spawn_agent",
-                r#"{"message":"inspect the nested repository","task_name":"grandchild","fork_turns":"none"}"#,
+                r#"{"message":"inspect the nested repository","task_name":"grandchild","title":"Grandchild task","fork_turns":"none"}"#,
             ),
             ev_completed("resp-worker-1"),
         ]),
@@ -359,6 +359,7 @@ async fn cold_root_resume_restores_agent_identity_and_role_on_followup() -> Resu
     let sibling_spawn_args = serde_json::to_string(&json!({
         "message": SIBLING_TASK,
         "task_name": SIBLING_NAME,
+        "title": "Sibling task",
         "agent_type": ROLE_NAME,
         "fork_turns": "none",
     }))?;

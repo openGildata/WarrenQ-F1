@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+/// <reference lib="es2022.array" />
 
 interface ImportMetaEnv {
   /** 同源 /api 兜底；跨域直连调试时填网关地址。构建时按 --mode 注入（见 .env.example）。 */

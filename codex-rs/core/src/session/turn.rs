@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::agent::types::LiveAgent;
 use crate::client::ModelClientSession;
 use crate::client_common::Prompt;
 use crate::client_common::ResponseEvent;
@@ -79,13 +80,16 @@ use codex_file_system::FindUpErrorPolicy;
 use codex_file_system::find_nearest_ancestor_with_markers;
 use codex_login::CodexAuth;
 use codex_model_provider::RemoteCompactionSupport;
+use codex_protocol::AgentPath;
 use codex_protocol::ResponseItemId;
+use codex_protocol::ThreadId;
 use codex_protocol::config_types::AutoCompactTokenLimitScope;
 use codex_protocol::config_types::ModeKind;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
 use codex_protocol::error::Result as CodexResult;
+use codex_protocol::items::HookPromptFragment;
 use codex_protocol::items::PlanItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::items::build_hook_prompt_message;
@@ -96,10 +100,12 @@ use codex_protocol::models::ResponseItem;
 use codex_protocol::openai_models::ModelInfo;
 use codex_protocol::protocol::AgentMessageContentDeltaEvent;
 use codex_protocol::protocol::AgentReasoningSectionBreakEvent;
+use codex_protocol::protocol::AgentStatus;
 use codex_protocol::protocol::CodexErrorInfo;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::InternalSessionSource;
+use codex_protocol::protocol::MultiAgentVersion;
 use codex_protocol::protocol::PlanDeltaEvent;
 use codex_protocol::protocol::ReasoningContentDeltaEvent;
 use codex_protocol::protocol::ReasoningRawContentDeltaEvent;
@@ -407,6 +413,7 @@ pub(crate) async fn run_turn(
 
     let mut last_agent_message: Option<String> = None;
     let mut stop_hook_active = false;
+    let mut subagent_completion_gate_reminders: usize = 0;
     // Although from the perspective of codex.rs, TurnDiffTracker has the lifecycle of a Task which contains
     // many turns, from the perspective of the user, it is a single turn.
     let turn_diff_tracker = Arc::new(tokio::sync::Mutex::new(
@@ -656,6 +663,67 @@ pub(crate) async fn run_turn(
 
                 if !needs_follow_up {
                     last_agent_message = sampling_request_last_agent_message;
+                    // Completion gate: do not end the turn while sub-agents
+                    // spawned in this tree are still running and the final
+                    // answer may depend on them. Remind (bounded) and keep
+                    // the turn going so the model waits via wait_agent;
+                    // after the bound, warn and let the turn finish so a
+                    // stuck child cannot hold the turn open forever.
+                    // An empty completion (no final assistant text) is an
+                    // async yield after delegating, not a claimed final
+                    // answer, so it is allowed to finish: the completion
+                    // mail wakes the parent in a later turn.
+                    let running_subagents =
+                        if has_final_assistant_message(last_agent_message.as_deref()) {
+                            running_descendant_subagents(sess.as_ref(), turn_context.as_ref()).await
+                        } else {
+                            Vec::new()
+                        };
+                    match subagent_completion_gate_decision(
+                        running_subagents.len(),
+                        subagent_completion_gate_reminders,
+                    ) {
+                        SubagentCompletionGateDecision::Proceed => {}
+                        SubagentCompletionGateDecision::Remind => {
+                            subagent_completion_gate_reminders += 1;
+                            if let Some(gate_message) =
+                                build_hook_prompt_message(&[HookPromptFragment::from_single_hook(
+                                    subagent_completion_gate_message(
+                                        &running_subagents,
+                                        turn_context.config.multi_agent_v2.wait_agent_enabled,
+                                    ),
+                                    "subagent_completion_gate",
+                                )])
+                            {
+                                sess.record_response_item_and_emit_turn_item(
+                                    &turn_context,
+                                    &step_context.settings.model_info,
+                                    gate_message,
+                                )
+                                .await;
+                            }
+                            sess.input_queue
+                                .accept_mailbox_delivery_for_current_turn(
+                                    &sess.active_turn,
+                                    &turn_context.sub_id,
+                                )
+                                .await;
+                            continue;
+                        }
+                        SubagentCompletionGateDecision::WarnAndFinish => {
+                            sess.send_event(
+                                &turn_context,
+                                EventMsg::Warning(WarningEvent {
+                                    message: format!(
+                                        "Ending turn with {} sub-agent(s) still running: {}",
+                                        running_subagents.len(),
+                                        running_subagents.join(", ")
+                                    ),
+                                }),
+                            )
+                            .await;
+                        }
+                    }
                     let stop_outcome = run_turn_stop_hooks(
                         &sess,
                         &step_context,
@@ -3193,6 +3261,151 @@ async fn try_run_sampling_request(
     }
 
     outcome
+}
+
+/// Maximum completion-gate reminders per turn before warning and finishing.
+const SUBAGENT_COMPLETION_GATE_MAX_REMINDERS: usize = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubagentCompletionGateDecision {
+    /// No running descendant sub-agents; finish the turn normally.
+    Proceed,
+    /// Still running; inject a wait reminder and keep the turn going.
+    Remind,
+    /// Still running after the reminder bound; warn and finish anyway.
+    WarnAndFinish,
+}
+
+/// Whether the sampling round produced a final assistant message. Only then
+/// is finishing a claim that the answer is complete and subject to the gate.
+fn has_final_assistant_message(last_agent_message: Option<&str>) -> bool {
+    last_agent_message.is_some_and(|message| !message.trim().is_empty())
+}
+
+fn subagent_completion_gate_decision(
+    running_count: usize,
+    reminders_used: usize,
+) -> SubagentCompletionGateDecision {
+    if running_count == 0 {
+        SubagentCompletionGateDecision::Proceed
+    } else if reminders_used < SUBAGENT_COMPLETION_GATE_MAX_REMINDERS {
+        SubagentCompletionGateDecision::Remind
+    } else {
+        SubagentCompletionGateDecision::WarnAndFinish
+    }
+}
+
+fn subagent_completion_gate_applies(
+    session_source: &SessionSource,
+    multi_agent_version: MultiAgentVersion,
+) -> bool {
+    if multi_agent_version == MultiAgentVersion::Disabled {
+        return false;
+    }
+    match session_source {
+        SessionSource::Cli
+        | SessionSource::VSCode
+        | SessionSource::Exec
+        | SessionSource::Mcp
+        | SessionSource::Custom(_)
+        | SessionSource::Unknown => true,
+        SessionSource::SubAgent(codex_protocol::protocol::SubAgentSource::ThreadSpawn {
+            ..
+        }) => true,
+        SessionSource::Internal(_) | SessionSource::SubAgent(_) => false,
+    }
+}
+
+/// Labels of spawned sub-agents below the current agent that are still
+/// executing (`PendingInit`/`Running`). Interrupted agents are idle awaiting
+/// input, not executing, so they do not block completion.
+fn running_descendant_labels(
+    agents: &[LiveAgent],
+    current_thread_id: ThreadId,
+    current_path: Option<&AgentPath>,
+) -> Vec<String> {
+    agents
+        .iter()
+        .filter(|agent| {
+            agent.thread_id != current_thread_id
+                && matches!(
+                    agent.status,
+                    AgentStatus::PendingInit | AgentStatus::Running
+                )
+        })
+        .filter(|agent| match (&agent.metadata.agent_path, current_path) {
+            (Some(agent_path), Some(current_path)) => {
+                agent_path != current_path
+                    && agent_path
+                        .as_str()
+                        .strip_prefix(current_path.as_str())
+                        .is_some_and(|suffix| suffix.starts_with('/'))
+            }
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => true,
+        })
+        .map(|agent| {
+            let label = agent
+                .metadata
+                .agent_path
+                .as_ref()
+                .map_or_else(|| agent.thread_id.to_string(), ToString::to_string);
+            format!("{label} ({:?})", agent.status)
+        })
+        .collect()
+}
+
+fn subagent_completion_gate_message(
+    running_subagents: &[String],
+    wait_agent_enabled: bool,
+) -> String {
+    let wait_instruction = if wait_agent_enabled {
+        "Call wait_agent with a long timeout (default/minimum 3 minutes; it returns as soon as any sub-agent finishes and names who finished and who is still running) and repeat until each required sub-agent reaches a final status; a wait_agent timeout is not completion."
+    } else {
+        "`wait_agent` is disabled in this deployment: use list_agents to check each required sub-agent's status, do other work and re-check instead of finishing."
+    };
+    format!(
+        "Sub-agent completion gate: {} sub-agent(s) spawned in this tree are still running: {}. Do not give the final answer yet if it depends on them. {wait_instruction} If a sub-agent appears stuck, send it a follow-up message or interrupt it, and if it still cannot finish, explicitly report it as unfinished in the final answer instead of claiming completion.",
+        running_subagents.len(),
+        running_subagents.join(", ")
+    )
+}
+
+/// Running descendant sub-agents of the current session, for the completion
+/// gate. Listing failures degrade to "none running" so bookkeeping errors
+/// can never wedge turn completion.
+async fn running_descendant_subagents(sess: &Session, turn_context: &TurnContext) -> Vec<String> {
+    if !subagent_completion_gate_applies(
+        &turn_context.session_source,
+        turn_context.multi_agent_version,
+    ) {
+        return Vec::new();
+    }
+    match sess
+        .services
+        .agent_control
+        .list(
+            sess.thread_id,
+            turn_context.session_source.parent_thread_id(),
+            &turn_context.session_source,
+            None,
+        )
+        .await
+    {
+        Ok(agents) => running_descendant_labels(
+            &agents,
+            sess.thread_id,
+            turn_context.session_source.get_agent_path().as_ref(),
+        ),
+        Err(err) => {
+            warn!(
+                error = %err,
+                "sub-agent completion gate: failed to list sub-agents; proceeding without the gate"
+            );
+            Vec::new()
+        }
+    }
 }
 
 pub(crate) fn get_last_assistant_message_from_turn<'a>(

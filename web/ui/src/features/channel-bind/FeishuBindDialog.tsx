@@ -8,6 +8,10 @@ import {
   postFeishuAccount,
 } from "../../entities/channel/api";
 import type { FeishuAccount } from "../../entities/channel/types";
+import { Button } from "../../shared/ui-kit/Button";
+import { Input } from "../../shared/ui-kit/Input";
+import { Loading } from "../../shared/ui-kit/Loading";
+import { Modal } from "../../shared/ui-kit/Modal";
 import "./channel-bind.css";
 
 export function FeishuBindDialog({
@@ -103,55 +107,59 @@ export function FeishuBindDialog({
   }
 
   return (
-    <div className="channel-register-dialog__backdrop" onClick={onClose}>
-      <div className="channel-register-dialog" onClick={(e) => e.stopPropagation()}>
-        <h3>飞书集成</h3>
-        <div className="muted">
-          填应用凭证完成校验并启动 WS 长连接（收消息自动回复，真发送 interactive 卡片）。
-          事件订阅请选择“长连接模式”并订阅 im.message.receive_v1；secret 只存服务端。
-        </div>
+    <Modal
+      open
+      mode="info"
+      title="飞书集成"
+      width="560px"
+      onCancel={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>关闭</Button>
+          <Button type="primary" loading={saving} disabled={saving || loading} onClick={() => void handleRegister()}>
+            {saving ? "校验连接中…" : "连接飞书"}
+          </Button>
+        </>
+      }
+    >
+      <div className="channel-modal__body">
+        <p className="channel-modal__desc">
+          填应用凭证完成校验并启动 WS 长连接（收消息自动回复，真发送 interactive 卡片）。 事件订阅请选择“长连接模式”并订阅 im.message.receive_v1；secret 只存服务端。
+        </p>
         {loading ? (
-          <div className="muted">加载中…</div>
+          <Loading text="加载中…" />
         ) : (
           <>
-            <label>
-              App ID
-              <input value={appId} onChange={(e) => setAppId(e.target.value)} placeholder="cli_xxxxxxxxxxxxxxxx" />
+            <label className="channel-modal__field">
+              <span>App ID</span>
+              <Input value={appId} placeholder="cli_xxxxxxxxxxxxxxxx" onChange={({ value }) => setAppId(value)} />
             </label>
-            <label>
-              App Secret
-              <input
+            <label className="channel-modal__field">
+              <span>App Secret</span>
+              <Input
                 type="password"
                 value={appSecret}
-                onChange={(e) => setAppSecret(e.target.value)}
                 placeholder="应用密钥（开发者后台获取）"
+                onChange={({ value }) => setAppSecret(value)}
               />
             </label>
             {accounts.length > 0 && (
-              <div className="channel-register-dialog__accounts">
+              <div className="channel-modal__accounts">
                 {accounts.map((a) => (
-                  <div key={a.accountId} className="channel-register-dialog__account-row">
+                  <div key={a.accountId} className="channel-modal__account-row">
                     <span>{a.appId ?? a.accountId}</span>
-                    <button type="button" onClick={() => void handleDelete(a.accountId)}>
+                    <Button size="small" onClick={() => void handleDelete(a.accountId)}>
                       解绑
-                    </button>
+                    </Button>
                   </div>
                 ))}
               </div>
             )}
             {error && <div className="error">{error}</div>}
-            {info && <div className="channel-register-dialog__reply">{info}</div>}
+            {info && <div className="channel-modal__reply">{info}</div>}
           </>
         )}
-        <div className="channel-register-dialog__actions">
-          <button type="button" onClick={onClose}>
-            关闭
-          </button>
-          <button type="button" className="primary" disabled={saving || loading} onClick={handleRegister}>
-            {saving ? "校验连接中…" : "连接飞书"}
-          </button>
-        </div>
       </div>
-    </div>
+    </Modal>
   );
 }

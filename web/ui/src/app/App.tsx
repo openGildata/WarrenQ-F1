@@ -9,6 +9,7 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { HashRouter, useLocation } from "react-router";
 import { AppRoutes } from "./router";
 import { AppHeader } from "../features/shell/AppHeader";
+import { ArtifactPanel } from "../features/artifacts/ArtifactPanel";
 import { isDesktopShell, WindowControls } from "../features/shell/WindowControls";
 import { getExplicitToken, setExplicitToken, setUnauthorizedHandler, subscribeExplicitToken } from "../shared/lib/io";
 import { setMainWindowMode } from "../shared/lib/tauriBridge";
@@ -64,6 +65,7 @@ function AppShell({ showExpiry }: { showExpiry: boolean }) {
         <AppHeader />
         <div className="app-body">
           <AppRoutes />
+          <ArtifactPanel />
         </div>
       </div>
       {showExpiry ? (

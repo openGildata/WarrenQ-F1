@@ -1,11 +1,14 @@
 // 渠道绑定 REST（统一IO requestJson，同源 /api/* + token自动注入 + 401劫持）。
 // 后端：web/server/src/handlers/channels.rs（GET /api/channels/status|bindings，POST /api/channels/webhook/{platform}）。
 import { requestJson } from "../../shared/lib/io";
-import { parseChannelBindings, parseChannelStatus, parseFeishuAccounts, parseWecomAccounts, parseWeixinAccounts } from "./types";
+import { parseChannelBindings, parseChannelStatus, parseDingtalkAccounts, parseEmailBinding, parseEmailSmtpConfig, parseFeishuAccounts, parseWecomAccounts, parseWeixinAccounts } from "./types";
 import type {
   ChannelBinding,
   ChannelKind,
   ChannelStatusSnapshot,
+  DingtalkAccount,
+  EmailBinding,
+  EmailSmtpConfig,
   FeishuAccount,
   WecomAccount,
   WeixinAccount,
@@ -41,6 +44,25 @@ export async function postChannelWebhook(
     body,
   );
   return { ok: data.ok ?? true, reply: data.reply, deduplicated: data.deduplicated, challenge: data.challenge };
+}
+
+/** 单绑定（含 cwd），无绑定时抛错（调用方 catch 显示）。 */
+export async function fetchChannelBinding(chatId: string): Promise<ChannelBinding> {
+  const data = await requestJson<ChannelBinding>(
+    "GET",
+    `/api/channels/bindings/${encodeURIComponent(chatId)}`,
+  );
+  return data;
+}
+
+/** 绑定工作区写入：cwd 为空=清空回默认，需绝对路径。 */
+export async function updateChannelBindingCwd(chatId: string, cwd: string): Promise<ChannelBinding> {
+  const data = await requestJson<ChannelBinding>(
+    "PUT",
+    `/api/channels/bindings/${encodeURIComponent(chatId)}/cwd`,
+    { cwd },
+  );
+  return data;
 }
 
 /** 微信扫码：取码建会话。 */
@@ -118,4 +140,72 @@ export async function postWecomAccount(botId: string, secret: string): Promise<W
 /** 企微解绑（WS 自停）。 */
 export async function deleteWecomAccount(accountId: string): Promise<void> {
   await requestJson<void>("DELETE", `/api/channels/wecom/accounts/${encodeURIComponent(accountId)}`);
+}
+
+/** 钉钉账号列表（无 secret）。 */
+export async function fetchDingtalkAccounts(): Promise<DingtalkAccount[]> {
+  const body = await requestJson<unknown>("GET", "/api/channels/dingtalk/accounts");
+  return parseDingtalkAccounts(body);
+}
+
+/** 钉钉注册：直调 accessToken 校验后落盘并起 Stream。 */
+export async function postDingtalkAccount(clientId: string, clientSecret: string): Promise<DingtalkAccount> {
+  const data = await requestJson<{ accountId?: string; clientId?: string; connected?: boolean }>(
+    "POST",
+    "/api/channels/dingtalk/accounts",
+    { clientId, clientSecret },
+  );
+  return { accountId: data.accountId ?? clientId, clientId: data.clientId ?? clientId, connected: data.connected ?? true };
+}
+
+/** 钉钉解绑（Stream 自停）。 */
+export async function deleteDingtalkAccount(accountId: string): Promise<void> {
+  await requestJson<void>("DELETE", `/api/channels/dingtalk/accounts/${encodeURIComponent(accountId)}`);
+}
+
+/** 邮箱 SMTP 公开配置（无密码）。 */
+export async function fetchEmailConfig(): Promise<EmailSmtpConfig> {
+  const body = await requestJson<unknown>("GET", "/api/channels/email/config");
+  return parseEmailSmtpConfig(body);
+}
+
+export interface EmailSmtpForm {
+  host: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  fromName?: string;
+}
+
+/** 邮箱 SMTP 配置：连通校验后落盘。 */
+export async function postEmailConfig(form: EmailSmtpForm): Promise<EmailSmtpConfig> {
+  const body = await requestJson<unknown>("POST", "/api/channels/email/config", { ...form });
+  return parseEmailSmtpConfig(body);
+}
+
+/** 已验证收件邮箱（未绑定时抛错，调用方 catch 显示）。 */
+export async function fetchEmailBinding(): Promise<EmailBinding | null> {
+  try {
+    const body = await requestJson<unknown>("GET", "/api/channels/email/binding");
+    return parseEmailBinding(body);
+  } catch {
+    return null;
+  }
+}
+
+/** 发邮箱验证码（SMTP 必须已配）。 */
+export async function postEmailCode(email: string): Promise<void> {
+  await requestJson<void>("POST", "/api/channels/email/code", { email });
+}
+
+/** 校验验证码并绑定（覆盖式单条）。 */
+export async function postEmailVerify(email: string, code: string): Promise<EmailBinding | null> {
+  const body = await requestJson<unknown>("POST", "/api/channels/email/verify", { email, code });
+  return parseEmailBinding(body);
+}
+
+/** 解绑收件邮箱。 */
+export async function deleteEmailBinding(): Promise<void> {
+  await requestJson<void>("DELETE", "/api/channels/email/binding");
 }

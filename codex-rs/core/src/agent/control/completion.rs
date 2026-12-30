@@ -32,6 +32,7 @@ impl LocalAgentControl {
         let SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
             parent_thread_id,
             agent_path: Some(child_agent_path),
+            agent_title,
             ..
         }) = &outcome.source
         else {
@@ -79,6 +80,7 @@ impl LocalAgentControl {
                             kind: SubAgentActivityKind::Completed,
                             agent_thread_id: outcome.thread_id,
                             agent_path: child_agent_path.clone(),
+                            agent_title: agent_title.clone(),
                         },
                     )
                     .await

@@ -2618,6 +2618,7 @@ async fn subagent_activity_emits_matching_start_and_completion() {
         kind: codex_protocol::protocol::SubAgentActivityKind::Started,
         agent_thread_id: ThreadId::new(),
         agent_path: AgentPath::root(),
+        agent_title: None,
     };
 
     crate::tools::handlers::multi_agents_v2::emit_sub_agent_activity(
@@ -5800,10 +5801,10 @@ enabled = false
             description: None,
             config_file: Some(role_path.to_path_buf()),
             nickname_candidates: None,
-                agents_md: None,
-                required_skills: None,
-                model: None,
-            },
+            agents_md: None,
+            required_skills: None,
+            model: None,
+        },
     );
     crate::agent::role::apply_role_to_config(&mut child_config, Some("custom"))
         .await
@@ -7368,6 +7369,7 @@ async fn resumed_subagent_session_restores_persisted_session_id() {
         agent_path: None,
         agent_nickname: None,
         agent_role: None,
+        agent_title: None,
     });
     let (session, rx_event) = make_session_with_history_source_and_agent_control_and_rx(
         InitialHistory::Resumed(ResumedHistory {
@@ -10995,6 +10997,7 @@ async fn build_initial_context_adds_multi_agent_v2_subagent_usage_hint_as_develo
         agent_path: Some(AgentPath::try_from("/root/worker").expect("agent path should parse")),
         agent_nickname: Some("worker".to_string()),
         agent_role: None,
+        agent_title: None,
     });
     session
         .state
@@ -11077,7 +11080,7 @@ async fn build_initial_context_omits_multi_agent_v2_usage_hints_when_hint_is_emp
                 message.as_slice(),
                 ["Root guidance."] | ["Subagent guidance."]
             ) || message.iter().any(|text| {
-                text.contains("You are `/root`, the primary agent")
+                text.contains("the primary agent in a team of agents collaborating")
                     || text.contains("You are an agent in a team of agents")
             })
         }),

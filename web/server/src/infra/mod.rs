@@ -4,6 +4,7 @@
 
 pub mod auth;
 pub mod config;
+pub mod headless_permissions;
 pub mod io_log;
 pub mod model_provider;
 pub mod state;

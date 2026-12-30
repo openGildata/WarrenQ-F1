@@ -1,13 +1,14 @@
 // 左侧任务列表（对标 release home-conversation-list.ts 去 lit 化 React 重写）。
 // 类名/DOM 与源一致以复用样式：home-conv / header / search / list / item / title-row / time / more。
 // 数据走 小Q thread（ThreadItem），排序/搜索/高亮语义与源 session-search 一致的简化版：
-// 置顶优先 + updated_at 降序，query trim 后大小写不敏感包含，命中片段包 highlight span。
+// 置顶优先 + recency_at（最后一次任务开始/完成时间）降序，打开对话不刷新时间、不重排；
+// query trim 后大小写不敏感包含，命中片段包 highlight span。
 // 行操作：置顶（localStorage）/重命名（thread/name/set）/删除（thread/delete + 确认），
 // 由 more-expand 语义的 hover "..." 触发器 + 固定面板实现（源行为：hover 才显示）。
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { ConversationStatus, ThreadItem } from "../../api/types";
+import { threadRecencyAt, type ConversationStatus, type ThreadItem } from "../../api/types";
 import { renameThread, deleteThread } from "../../api/xiaoq";
 import { channelDisplayName } from "../../api/channels";
 import { stripComposerTags } from "../../shared/lib/composerTags";
@@ -191,7 +192,7 @@ export function HomeConversationList({
       : list;
     filtered.sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-      return b.updated_at - a.updated_at;
+      return threadRecencyAt(b) - threadRecencyAt(a);
     });
     return filtered;
     // channelIds / cronThreadIds 为 Set（引用天然易变），用内容签名避免无谓重算。
@@ -485,7 +486,7 @@ export function HomeConversationList({
                     {channelMap[t.id]}
                   </span>
                 ) : null}
-                <span className="home-conv__item-time">{formatHomeTime(t.updated_at)}</span>
+                <span className="home-conv__item-time">{formatHomeTime(threadRecencyAt(t))}</span>
               </div>
             );
           })

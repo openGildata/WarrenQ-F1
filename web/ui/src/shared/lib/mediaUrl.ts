@@ -42,6 +42,30 @@ export function isAbsoluteLocalPath(src: string): boolean {
   return false;
 }
 
+/**
+ * 还原查看器条目的本地绝对路径（供桌面壳定位用）。
+ * 入参可为原始路径（绝对/`file://`）或已拼好的 `/api/media?path=` 地址；
+ * 远端 http(s)、`data:`/`blob:`、相对路径一律返回 `""`（无从定位，按钮隐藏）。
+ */
+export function extractLocalPath(value: string | undefined | null): string {
+  if (!value) return "";
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("/api/media")) {
+    try {
+      const parsed = new URL(trimmed, "http://localhost");
+      const p = parsed.searchParams.get("path")?.trim() ?? "";
+      if (!p) return "";
+      const noScheme = stripFileScheme(p);
+      return isAbsoluteLocalPath(noScheme) ? noScheme : "";
+    } catch {
+      return "";
+    }
+  }
+  const noScheme = stripFileScheme(trimmed);
+  return isAbsoluteLocalPath(noScheme) ? noScheme : "";
+}
+
 export function buildMediaPathUrl(path: string): string {
   return `/api/media?path=${encodeURIComponent(path)}`;
 }

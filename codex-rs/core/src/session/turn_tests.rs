@@ -94,6 +94,133 @@ async fn plan_mode_uses_contributed_turn_item_for_last_agent_message() {
     );
 }
 
+fn live_agent(thread_id: ThreadId, path: Option<&str>, status: AgentStatus) -> LiveAgent {
+    LiveAgent {
+        thread_id,
+        metadata: crate::agent::types::AgentMetadata {
+            agent_id: Some(thread_id),
+            agent_path: path
+                .map(|path| AgentPath::try_from(path).expect("test agent path should be valid")),
+            ..Default::default()
+        },
+        status,
+    }
+}
+
+#[test]
+fn completion_gate_decision_bounds_reminders() {
+    assert_eq!(
+        subagent_completion_gate_decision(0, 0),
+        SubagentCompletionGateDecision::Proceed
+    );
+    assert_eq!(
+        subagent_completion_gate_decision(0, SUBAGENT_COMPLETION_GATE_MAX_REMINDERS),
+        SubagentCompletionGateDecision::Proceed
+    );
+    assert_eq!(
+        subagent_completion_gate_decision(1, 0),
+        SubagentCompletionGateDecision::Remind
+    );
+    assert_eq!(
+        subagent_completion_gate_decision(2, SUBAGENT_COMPLETION_GATE_MAX_REMINDERS - 1),
+        SubagentCompletionGateDecision::Remind
+    );
+    assert_eq!(
+        subagent_completion_gate_decision(1, SUBAGENT_COMPLETION_GATE_MAX_REMINDERS),
+        SubagentCompletionGateDecision::WarnAndFinish
+    );
+}
+
+#[test]
+fn completion_gate_applies_only_to_user_facing_sessions() {
+    assert!(subagent_completion_gate_applies(
+        &SessionSource::Cli,
+        MultiAgentVersion::V2
+    ));
+    assert!(subagent_completion_gate_applies(
+        &SessionSource::Cli,
+        MultiAgentVersion::V1
+    ));
+    assert!(!subagent_completion_gate_applies(
+        &SessionSource::Cli,
+        MultiAgentVersion::Disabled
+    ));
+    assert!(!subagent_completion_gate_applies(
+        &SessionSource::Internal(InternalSessionSource::MemoryConsolidation),
+        MultiAgentVersion::V2
+    ));
+}
+
+#[test]
+fn running_descendant_labels_only_include_executing_descendants() {
+    let current = ThreadId::new();
+    let agents = vec![
+        // Self, still running this turn: excluded by thread id.
+        live_agent(current, Some("/root"), AgentStatus::Running),
+        // Running descendant of root: included.
+        live_agent(ThreadId::new(), Some("/root/worker"), AgentStatus::Running),
+        // Pending-init grandchild: included.
+        live_agent(
+            ThreadId::new(),
+            Some("/root/worker/leaf"),
+            AgentStatus::PendingInit,
+        ),
+        // Completed descendant: final, excluded.
+        live_agent(
+            ThreadId::new(),
+            Some("/root/done"),
+            AgentStatus::Completed(None),
+        ),
+        // Interrupted descendant is idle awaiting input, not executing.
+        live_agent(
+            ThreadId::new(),
+            Some("/root/idle"),
+            AgentStatus::Interrupted,
+        ),
+    ];
+
+    let labels = running_descendant_labels(&agents, current, None);
+    assert_eq!(labels.len(), 2, "{labels:?}");
+    assert!(labels[0].starts_with("/root/worker ("), "{labels:?}");
+    assert!(labels[1].starts_with("/root/worker/leaf ("), "{labels:?}");
+
+    // From a sub-agent's perspective, siblings are not descendants.
+    let worker_path = AgentPath::try_from("/root/worker").expect("agent path");
+    let labels = running_descendant_labels(&agents, ThreadId::new(), Some(&worker_path));
+    assert_eq!(labels.len(), 1, "{labels:?}");
+    assert!(labels[0].starts_with("/root/worker/leaf ("), "{labels:?}");
+}
+
+#[test]
+fn completion_gate_only_applies_with_final_assistant_message() {
+    assert!(has_final_assistant_message(Some("done")));
+    assert!(!has_final_assistant_message(Some("   ")));
+    assert!(!has_final_assistant_message(Some("")));
+    assert!(!has_final_assistant_message(None));
+}
+
+#[test]
+fn completion_gate_message_names_running_agents_and_wait_action() {
+    let message = subagent_completion_gate_message(&["/root/worker (Running)".to_string()], true);
+    assert!(
+        message.contains("still running: /root/worker (Running)"),
+        "{message}"
+    );
+    assert!(message.contains("wait_agent"), "{message}");
+    assert!(message.contains("not completion"), "{message}");
+
+    let disabled_message =
+        subagent_completion_gate_message(&["/root/worker (Running)".to_string()], false);
+    assert!(
+        disabled_message.contains("`wait_agent` is disabled"),
+        "{disabled_message}"
+    );
+    assert!(
+        disabled_message.contains("list_agents"),
+        "{disabled_message}"
+    );
+}
+
 #[test]
 fn realtime_user_verification_notice_excludes_request_payload() {
     let event = EventMsg::ElicitationRequest(codex_protocol::approvals::ElicitationRequestEvent {

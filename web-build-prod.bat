@@ -67,6 +67,9 @@ if not exist "%VITE_DIST%\index.html" (
 )
 echo   dist ok.
 
+node web\office\prepare.mjs
+if errorlevel 1 exit /b 1
+
 echo [3/6] building codex backend (release, may take a while)...
 call cargo build --release --manifest-path codex-rs\Cargo.toml -p codex-app-server -p codex-windows-sandbox
 if errorlevel 1 (
@@ -142,6 +145,8 @@ if errorlevel 1 (
 )
 copy /y prod-start.bat "%PKG%\prod-start.bat" >nul
 copy /y prod-stop.bat "%PKG%\prod-stop.bat" >nul
+xcopy /E /I /Y "web\office\dist\Addin\Office" "%PKG%\Addin\Office\" >nul
+if errorlevel 1 exit /b 1
 echo   package ok.
 echo   run: %PKG%\ai-data-agent.exe (double-click: single window + auto browser)
 echo done.

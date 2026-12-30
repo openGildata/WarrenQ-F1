@@ -9,6 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
+use codex_history::SpilledOutputRef;
 use codex_protocol::AgentPath;
 use codex_protocol::ResponseItemId;
 use codex_protocol::models::BaseInstructions;
@@ -2227,6 +2228,51 @@ fn record_items_respects_custom_token_limit() {
             .text_content()
             .is_some_and(|content| content.contains("tokens truncated"))
     );
+}
+
+#[test]
+fn record_annotated_items_appends_spilled_output_trailer() {
+    let mut history = ContextManager::new();
+    let policy = TruncationPolicy::Tokens(10);
+    let long_output = "spilled content repeated many times ".repeat(200);
+    let item = ResponseItem::FunctionCallOutput {
+        id: None,
+        call_id: Some("call-spilled".to_string()),
+        name: None,
+        namespace: None,
+        output: FunctionCallOutputPayload {
+            body: FunctionCallOutputBody::Text(long_output),
+            success: Some(true),
+        },
+        internal_chat_message_metadata_passthrough: None,
+    };
+    let mut envelopes = [ResponseItemEnvelope {
+        item,
+        metadata: Some(CodexHarnessMetadata {
+            spilled_output: Some(SpilledOutputRef {
+                output_id: "out-test1234".to_string(),
+                kind: "text".to_string(),
+                tool: Some("sample".to_string()),
+                call_id: Some("call-spilled".to_string()),
+                bytes: 7200,
+                lines: 1,
+            }),
+            ..Default::default()
+        }),
+    }];
+
+    history.record_annotated_items(&mut envelopes, policy);
+
+    let stored = match &history.items[0].item {
+        ResponseItem::FunctionCallOutput { output, .. } => output,
+        other => panic!("unexpected history item: {other:?}"),
+    };
+    let content = stored.text_content().unwrap_or_default();
+    assert!(
+        content.contains("outputId=out-test1234"),
+        "expected spill trailer, got {content}"
+    );
+    assert!(content.contains("view_tool_output"), "got {content}");
 }
 
 fn assert_truncated_message_matches(message: &str, line: &str, expected_removed: usize) {

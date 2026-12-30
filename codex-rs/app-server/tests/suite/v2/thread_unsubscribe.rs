@@ -546,7 +546,7 @@ async fn v2_child_idle_eviction_preserves_mail_and_followup_context() -> Result<
         (
             "spawn_agent",
             json!({
-                "task_name": "worker", "fork_turns": "none", "message": "Initial child task"
+                "task_name": "worker", "title": "Worker task", "fork_turns": "none", "message": "Initial child task"
             }),
         ),
         (

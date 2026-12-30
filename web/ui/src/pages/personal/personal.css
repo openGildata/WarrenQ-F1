@@ -21,6 +21,108 @@
   font-size: 12px;
   line-height: 20px;
 }
+/* 渠道对话工作区：说明文字用正常深色，不用 muted 灰字。 */
+.personal-page__desc {
+  color: #1e1f1f;
+  font-size: 13px;
+  line-height: 20px;
+}
+.personal-page__empty {
+  color: #1e1f1f;
+  font-size: 13px;
+  line-height: 20px;
+  background: #f5f7fa;
+  border: 1px dashed #e6e8eb;
+  border-radius: 8px;
+  padding: 12px;
+}
+/* 渠道对话工作区：卡片行 左标题+副行 / 右工作区下拉。 */
+.personal-page__binding-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #fff;
+  border: 1px solid #e6e8eb;
+  border-radius: 8px;
+  padding: 12px;
+}
+.personal-page__binding-main {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.personal-page__binding-title {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 22px;
+  color: #1e1f1f;
+  word-break: break-all;
+}
+.personal-page__binding-sub {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.personal-page__binding-platform {
+  font-size: 11px;
+  line-height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #eaf2fe;
+  color: #2a79ee;
+  white-space: nowrap;
+}
+.personal-page__binding-thread {
+  font-size: 12px;
+  line-height: 20px;
+  color: #1e1f1f;
+  font-family: ui-monospace, Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 280px;
+}
+.personal-page__binding-wsname {
+  font-size: 12px;
+  line-height: 20px;
+  color: #1e1f1f;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 320px;
+}
+.personal-page__binding-warn {
+  font-size: 12px;
+  line-height: 20px;
+  color: #92400e;
+  background: #fff7e6;
+  border: 1px solid #f5d99a;
+  border-radius: 4px;
+  padding: 4px 8px;
+  word-break: break-all;
+}
+.personal-page__binding-ws-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+  width: 280px;
+  max-width: 320px;
+}
+.personal-page__binding-ws-label {
+  font-size: 12px;
+  line-height: 20px;
+  color: #1e1f1f;
+}
+.personal-page__binding-ws-field .dropdown-select,
+.personal-page__binding-ws-field .dropdown-select.is-fullwidth {
+  width: 100%;
+}
 .personal-page__list {
   display: flex;
   flex-direction: column;

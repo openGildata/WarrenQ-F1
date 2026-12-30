@@ -387,6 +387,9 @@ pub enum Feature {
     Goals,
     /// Add current context-window metadata to model-visible context.
     TokenBudget,
+    /// Spill oversized tool output to the local store and expose the paged
+    /// `view_tool_output` reader for the truncated remainder.
+    ToolOutputSpill,
     /// Enables experimental context management.
     ContextManagement,
     /// Track and report a shared token budget across a session's agent threads.
@@ -1891,6 +1894,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "token_budget",
         stage: Stage::UnderDevelopment,
         default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::ToolOutputSpill,
+        key: "tool_output_spill",
+        stage: Stage::Stable,
+        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::ContextManagement,

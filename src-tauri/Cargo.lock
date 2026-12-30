@@ -4360,7 +4360,7 @@ dependencies = [
 
 [[package]]
 name = "warrenq-desktop"
-version = "0.1.0"
+version = "1.1.15"
 dependencies = [
  "chrono",
  "log",

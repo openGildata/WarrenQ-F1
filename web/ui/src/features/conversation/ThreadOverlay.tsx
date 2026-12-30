@@ -38,6 +38,8 @@ export interface ThreadOverlayProps {
   onRetry: (threadId: string) => void;
   /** 子代理里再遇到协作工具卡时可继续下钻。 */
   onOpenChild: (threadId: string, title: string) => void;
+  /** 主会话线程 id，透传给气泡层拦截「子→主」钻取按钮（目标是主会话时不渲染）。 */
+  rootThreadId?: string | null;
 }
 
 export function ThreadOverlay({
@@ -47,6 +49,7 @@ export function ThreadOverlay({
   onClose,
   onRetry,
   onOpenChild,
+  rootThreadId,
 }: ThreadOverlayProps) {
   const top = entries[entries.length - 1];
   const streamRef = useRef<HTMLDivElement | null>(null);
@@ -80,6 +83,20 @@ export function ThreadOverlay({
 
   const rows = useMemo(() => top?.msgs ?? [], [top]);
   const topThreadId = top?.threadId ?? null;
+  // 与主对话一致：按 user/cronRun 分轮，每轮只有最后一个 agent 显示 footer（时间/复制/TTS）。
+  const lastAgentInRound = useMemo(() => {
+    const lasts = new Set<ChatMsg>();
+    let lastAgent: ChatMsg | undefined;
+    for (const m of rows) {
+      if ((m.role === "user" || m.cronRun) && lastAgent) {
+        lasts.add(lastAgent);
+        lastAgent = undefined;
+      }
+      if (m.role === "agent") lastAgent = m;
+    }
+    if (lastAgent) lasts.add(lastAgent);
+    return lasts;
+  }, [rows]);
   /** 子代理右侧定位：独立实例，钻取态显示栈顶子会话的用户提问目录（<2 条自动隐藏）。 */
   const {
     queries: queryQueries,
@@ -167,7 +184,14 @@ export function ThreadOverlay({
             <div className="thread-overlay__hint">该子代理暂无记录。</div>
           )}
           {rows.map((m) => (
-            <MsgBubble key={m.key} m={m} running={top.running} onOpenChild={onOpenChild} />
+            <MsgBubble
+              key={m.key}
+              m={m}
+              running={top.running}
+              hideAll={m.role === "agent" && !lastAgentInRound.has(m)}
+              onOpenChild={onOpenChild}
+              rootThreadId={rootThreadId}
+            />
           ))}
           {top.running && (
             <div className="thread-overlay__typing" role="status" aria-live="polite">

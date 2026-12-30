@@ -1,6 +1,9 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+// 仅构建脚本使用 Node 环境变量，前端无需额外安装 Node 类型包。
+declare const process: { env: Record<string, string | undefined> };
+
 // 单服务网关：浏览器只开 Rust :21956（dev/prod 同端口）。
 // dev: Rust --dev 自动拉起 vite，HTTP 前端代理到 vite，HMR 经 Rust /__vite_hmr 专线代理；
 //      直接开 :5173 调试时 /api、/rpc 回指 :21956（app-server 拒 Origin，必须经 Rust 跳）。

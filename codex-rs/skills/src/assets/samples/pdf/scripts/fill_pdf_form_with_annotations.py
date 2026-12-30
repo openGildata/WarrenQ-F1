@@ -1,8 +1,24 @@
 import json
 import sys
 
-from pypdf import PdfReader, PdfWriter
-from pypdf.annotations import FreeText
+PdfReader = None
+PdfWriter = None
+FreeText = None
+
+
+def _import_pypdf():
+    global PdfReader, PdfWriter, FreeText
+    if PdfReader is None:
+        try:
+            from pypdf import PdfReader as _PdfReader, PdfWriter as _PdfWriter
+            from pypdf.annotations import FreeText as _FreeText
+        except ImportError as exc:
+            raise SystemExit(
+                "pypdf is required but not installed. Install it with: "
+                "python -m pip install pypdf"
+            ) from exc
+        PdfReader, PdfWriter, FreeText = _PdfReader, _PdfWriter, _FreeText
+    return PdfReader, PdfWriter, FreeText
 
 
 
@@ -31,6 +47,7 @@ def transform_from_pdf_coords(bbox, pdf_height):
 
 
 def fill_pdf_form(input_pdf_path, fields_json_path, output_pdf_path):
+    _import_pypdf()
     
     with open(fields_json_path, "r") as f:
         fields_data = json.load(f)
@@ -97,6 +114,9 @@ def fill_pdf_form(input_pdf_path, fields_json_path, output_pdf_path):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] in ("-h", "--help"):
+        print("Usage: fill_pdf_form_with_annotations.py [input pdf] [fields.json] [output pdf]")
+        sys.exit(0)
     if len(sys.argv) != 4:
         print("Usage: fill_pdf_form_with_annotations.py [input pdf] [fields.json] [output pdf]")
         sys.exit(1)

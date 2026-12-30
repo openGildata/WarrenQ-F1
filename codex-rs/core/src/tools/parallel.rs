@@ -17,11 +17,13 @@ use crate::function_tool::FunctionCallError;
 use crate::function_tool::OrCancelToolExt;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
+use crate::session::turn_context::TurnContext;
 use crate::tools::call_trace;
 use crate::tools::context::AbortedToolOutput;
 use crate::tools::context::SharedTurnDiffTracker;
 use crate::tools::context::ToolCallState;
 use crate::tools::context::ToolPayload;
+use crate::tools::handlers::report_artifacts_spec::REPORT_ARTIFACTS_TOOL_NAME;
 use crate::tools::lifecycle::notify_tool_aborted;
 use crate::tools::registry::AnyToolResult;
 use crate::tools::registry::ToolArgumentDiffConsumer;
@@ -29,7 +31,10 @@ use crate::tools::router::ToolCall;
 use crate::tools::router::ToolCallSource;
 use codex_history::ResponseItemEnvelope;
 use codex_protocol::error::CodexErr;
+use codex_protocol::items::FunctionCallOutputItem;
+use codex_protocol::items::TurnItem;
 use codex_protocol::models::ResponseInputItem;
+use codex_protocol::models::ResponseItem;
 use codex_protocol::models::ToolResultMetadata;
 
 struct ToolCallTimingGuard {
@@ -86,6 +91,12 @@ impl ToolCallRuntime {
         let recorded_call = recorder.prepare_direct_call(&call, &source, &self.step_context);
         let step_context = Arc::clone(&self.step_context);
         let call_state = Arc::new(ToolCallState::default());
+        // 产物卡片靠 turn item 事件上报；工具输出本身（`function_call_output`）不带工具名，
+        // 只有调度现场知道本次调用是哪个工具，先把句柄与工具身份留下来。
+        let output_session = Arc::clone(&self.session);
+        let spill_step_context = Arc::clone(&self.step_context);
+        let output_turn = Arc::clone(&self.step_context.turn);
+        let output_tool_name = call.tool_name.clone();
         let future = self.handle_tool_call_with_source(
             step_context,
             call,
@@ -104,7 +115,17 @@ impl ToolCallRuntime {
                     {
                         call.set_tool_result_metadata(ToolResultMetadata::new(metadata));
                     }
-                    result.into_response()
+                    let spill_candidate = result.result.spill_text();
+                    let mut response = result.into_response();
+                    crate::tools::output_spill::maybe_spill_tool_output(
+                        &output_session,
+                        &spill_step_context,
+                        &output_tool_name,
+                        spill_candidate,
+                        &mut response,
+                    )
+                    .await;
+                    response
                 }
                 // 任何工具失败都必须回到模型：Fatal 也落成可见的 tool output，
                 // 否则整轮 turn 会被上层 drain 当致命错误终止（debug 下甚至 panic）。
@@ -126,6 +147,14 @@ impl ToolCallRuntime {
                     .delivered_assistant_message = Some(text.clone());
             }
             recorder.attach_direct_call_to_output(&mut response.item, recorded_call);
+            // 唯一一次「产物已落盘」的时机：此处补发 turn item，前端才会出现产物卡。
+            emit_report_artifacts_turn_item(
+                &output_session,
+                &output_turn,
+                &output_tool_name,
+                &mut response.item,
+            )
+            .await;
             Ok(response)
         }
     }
@@ -388,6 +417,41 @@ impl ToolCallRuntime {
             format!("aborted by user after {secs:.1}s")
         }
     }
+}
+
+/// `report_artifacts` 的产物卡片只认 turn item 事件：`function_call_output` 本身不带工具名，
+/// 而给历史条目补 `name` 会改动发往模型的序列化，所以改为在调度现场按调用身份补一条已完成 item。
+async fn emit_report_artifacts_turn_item(
+    session: &Session,
+    turn_context: &TurnContext,
+    tool_name: &codex_tools::ToolName,
+    item: &mut ResponseItem,
+) {
+    if !tool_name.is_default_namespace() || tool_name.name != REPORT_ARTIFACTS_TOOL_NAME {
+        return;
+    }
+    // 先补齐 id，让实时气泡与随后写入历史的条目共用同一个主键（前端按 id 去重）。
+    Session::assign_missing_response_item_id(item);
+    let item_id = item.id().map(ToString::to_string).unwrap_or_default();
+    let ResponseItem::FunctionCallOutput { output, .. } = &*item else {
+        return;
+    };
+    // 工具失败没有产物可展示，不产生产物卡；success 缺失（hook 包装后常见）按成功处理。
+    if output.success == Some(false) {
+        return;
+    }
+    let turn_item = TurnItem::FunctionCallOutput(FunctionCallOutputItem {
+        id: item_id,
+        name: tool_name.name.clone(),
+        namespace: tool_name.namespace.clone(),
+        output: output.body.clone(),
+    });
+    session
+        .emit_turn_item_started(turn_context, &turn_item)
+        .await;
+    session
+        .emit_turn_item_completed(turn_context, turn_item)
+        .await;
 }
 
 impl ToolCallTimingGuard {
@@ -957,9 +1021,7 @@ mod tests {
         let expected_response = ResponseInputItem::FunctionCallOutput {
             call_id: "call-fatal".to_string(),
             output: FunctionCallOutputPayload {
-                body: FunctionCallOutputBody::Text(
-                    "Fatal error: boom: upstream 401".to_string(),
-                ),
+                body: FunctionCallOutputBody::Text("Fatal error: boom: upstream 401".to_string()),
                 success: Some(false),
             },
         };

@@ -32,7 +32,11 @@ pub async fn list_approvals(State(s): State<AppState>, headers: HeaderMap) -> im
     if let Err(status) = authorize_approval(&s, &headers, true).await {
         return err(status, "请在本机已登录的应用中处理定时任务授权");
     }
-    ([(header::CACHE_CONTROL, "no-store")], Json(s.cron_approvals.pending())).into_response()
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(s.cron_approvals.pending()),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -51,9 +55,10 @@ pub async fn respond_approval(
     if let Err(status) = authorize_approval(&s, &headers, false).await {
         return err(status, "请在本机已登录的应用中处理定时任务授权");
     }
-    if Uuid::parse_str(&request_id)
-        .is_ok_and(|request_id| s.cron_approvals.decide(&run_id, request_id, answer.decision))
-    {
+    if Uuid::parse_str(&request_id).is_ok_and(|request_id| {
+        s.cron_approvals
+            .decide(&run_id, request_id, answer.decision)
+    }) {
         StatusCode::NO_CONTENT.into_response()
     } else {
         err(StatusCode::NOT_FOUND, "授权请求已处理或已过期")
@@ -273,9 +278,7 @@ pub async fn list_runs(
             .await
             .into_iter()
             .collect(),
-        None => {
-            s.cron.runs().list_visible_for_job(&id, q.limit).await
-        }
+        None => s.cron.runs().list_visible_for_job(&id, q.limit).await,
     };
     if q.include_artifacts {
         return Json(load_artifacts(&s.upstream_ws, runs, job.cwd).await).into_response();

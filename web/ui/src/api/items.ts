@@ -191,6 +191,11 @@ function str(v: unknown, max = 4000): string {
   }
 }
 
+/** 最终回复/计划正文不截断：string 原样返回，非 string 走 str() 兜底。 */
+function fullText(v: unknown): string {
+  return typeof v === "string" ? v : str(v);
+}
+
 function userContentText(content: unknown): string {
   if (!Array.isArray(content)) return "";
   return content
@@ -326,7 +331,7 @@ function renderThreadItemBody(
     case "agentMessage": {
       const answer = monitor ? parseMonitorAnswer(o.text, o.phase) : null;
       if (answer && !answer.text) return null;
-      const text = answer?.text ?? (str(o.text) || "(空回复)");
+      const text = answer?.text ?? (fullText(o.text) || "(空回复)");
       const images = extractMarkdownImages(text);
       const files = extractMarkdownFileLinks(text);
       return {
@@ -462,6 +467,7 @@ function renderThreadItemBody(
     case "functionCallOutput": {
       // B区：Core 函数工具输出（request_user_input/spawn_agent/update_plan 等）。
       // Wire: `ThreadItem::FunctionCallOutput { name, namespace, output }`，仅标题映射。
+      // report_artifacts 为产物唯一真相源：output 为 {"artifacts":[{name,path,status}]}，解析为 files。
       const rawName = typeof o.name === "string" ? o.name : "";
       const ns =
         typeof o.namespace === "string" && o.namespace ? `${o.namespace}.` : "";
@@ -469,6 +475,40 @@ function renderThreadItemBody(
         getCoreCardTitle(rawName) ?? getExtCardTitle(o.namespace, rawName);
       const title = titleZh ?? (rawName ? `${ns}${str(rawName, 80)}` : "工具调用");
       const bodyText = getFunctionCallText(o.output);
+      if (rawName.trim().toLowerCase() === "report_artifacts") {
+        const files: SessionFile[] = [];
+        const images: SessionImage[] = [];
+        try {
+          const parsed: unknown = JSON.parse(bodyText);
+          const list: unknown[] = Array.isArray((parsed as Record<string, unknown>).artifacts)
+            ? ((parsed as Record<string, unknown>).artifacts as unknown[])
+            : [];
+          for (const entry of list) {
+            const rec = (entry ?? {}) as Record<string, unknown>;
+            const rawPath = typeof rec.path === "string" ? rec.path.trim() : "";
+            if (!rawPath) continue;
+            const stRaw = typeof rec.status === "string" ? rec.status.trim().toLowerCase() : "";
+            const status = stRaw === "created" || stRaw === "modified" ? stRaw : undefined;
+            if (/\.(png|jpe?g|gif|webp|bmp|svg|ico|avif)$/i.test(rawPath)) {
+              images.push({ src: rawPath });
+            }
+            files.push(status ? { path: rawPath, kind: "reported", status } : { path: rawPath, kind: "reported" });
+            if (files.length >= 100) break;
+          }
+        } catch {
+          // 解析失败则无产物，不抛错。
+        }
+        return {
+          key,
+          role: "tool",
+          kind: "functionCallOutput",
+          title,
+          status: typeof o.status === "string" ? (o.status as string) : null,
+          text: files.length > 0 ? files.map((f) => f.path).join("\n") : "(无产物)",
+          images: images.length > 0 ? images.slice(0, 20) : undefined,
+          files: files.length > 0 ? files : undefined,
+        };
+      }
       return {
         key,
         role: "tool",
@@ -506,18 +546,31 @@ function renderThreadItemBody(
     }
     case "subAgentActivity": {
       // B区：子任务动态（started/interacted/interrupted/completed）。
-      // Wire: `ThreadItem::SubAgentActivity { kind, agent_thread_id, agent_path }`。
+      // Wire: `ThreadItem::SubAgentActivity { kind, agent_thread_id, agent_path, agent_title }`。
+      // 展示名优先用户侧标题 agent_title；老记录没有时回退 canonical path 的最后一段
+      // （如 /root/audit_demand → audit_demand），避免把完整路径当链接展示。
       const kindZh = getSubActivityTitle(o.kind) ?? "子任务动态";
-      const path = asShortText(o.agent_path ?? o.agentPath) || asShortText(o.agent_thread_id ?? o.agentThreadId);
+      const rawPath = asShortText(o.agent_path ?? o.agentPath);
+      const path = rawPath || asShortText(o.agent_thread_id ?? o.agentThreadId);
       const agentThreadId = asShortText(o.agent_thread_id ?? o.agentThreadId);
+      const agentTitle = asShortText(o.agent_title ?? o.agentTitle);
+      const fallbackName = rawPath
+        ? rawPath.split("/").filter(Boolean).pop() ?? rawPath
+        : path;
+      const displayName = agentTitle ?? fallbackName;
+      // 子 → 主的联系（agentPath=/root）：接收方就是主会话本身，钻取会把主线程
+      // 当子层级 push 进覆盖层栈、面包屑嵌套一层主会话，故不落 linkThreadId，
+      // 卡片只展示不可点。collabAgentToolCall 的同类卡在 items 层判不出根，
+      // 由 ChatView 的 rootThreadId 守卫 + openChildThread 兜底拦截。
+      const isRootAgent = rawPath === "/root";
       return {
         key,
         role: "tool",
         kind: "subAgentActivity",
-        title: path ? `${kindZh} · ${str(path, 120)}` : kindZh,
+        title: displayName ? `${kindZh} · ${str(displayName, 120)}` : kindZh,
         text: path || str(o, 800),
-        ...(agentThreadId
-          ? { linkThreadId: agentThreadId, linkTitle: asShortText(o.agent_path ?? o.agentPath) ?? kindZh }
+        ...(agentThreadId && !isRootAgent
+          ? { linkThreadId: agentThreadId, linkTitle: displayName ?? kindZh }
           : {}),
       };
     }
@@ -588,7 +641,7 @@ function renderThreadItemBody(
       };
     }
     case "plan":
-      return { key, role: "agent", text: str(o.text) };
+      return { key, role: "agent", text: fullText(o.text) };
     case "hookPrompt":
       return null;
     default: {

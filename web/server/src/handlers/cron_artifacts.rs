@@ -69,7 +69,7 @@ pub(super) async fn load_artifacts(
     .unwrap_or_default()
 }
 
-async fn read_history(upstream: &str, session: &str) -> Option<Value> {
+pub(super) async fn read_history(upstream: &str, session: &str) -> Option<Value> {
     tokio::time::timeout(Duration::from_secs(4), async {
         let mut conn = UpstreamConn::connect(upstream, "xiaoq-web-cron-artifacts", false)
             .await
@@ -195,6 +195,101 @@ fn file_change_paths<'a>(
         })
 }
 
+/// 模型声明的产物工具名（`core/src/tools/handlers/report_artifacts_spec.rs`）。
+const REPORT_ARTIFACTS_TOOL: &str = "report_artifacts";
+
+/// 从一轮 turn 里取「模型自己声明的产物」，供渠道回复带文件用。
+///
+/// 两个来源，都按本轮 turn 的 items 扫：
+/// - `functionCallOutput{name == "report_artifacts"}`：output 为
+///   `{"artifacts":[{"name","path","status"}]}`（见 `report_artifacts` handler）。
+///   这是模型主动申报，覆盖 shell 重定向 / 脚本写文件 / apply_patch 全部路径。
+/// - `fileChange{status == "completed"}`：`apply_patch` 的结构化变更兜底
+///   （模型偶发漏调 `report_artifacts` 时仍能带出文件）。
+///
+/// **安全边界**：`report_artifacts.path` 是模型填的任意字符串，直接交给平台发送
+/// 等于让模型把本机文件外推（例如诱导它报 `~/.ssh/id_rsa`）。所以这里一律过
+/// [`checked_workspace_path`]：必须落在 `cwd` 内、路径分量不得为点文件、不得是
+/// 软链/Windows reparse point、canonicalize 后仍不逃逸。越界路径**静默丢弃**
+/// （不进附件列表，也不报错、不影响正文投递）。
+///
+/// 与 [`delivery_files`] 的区别：那个是定时任务专用，额外扫 `cwd/cron/任务_x/<run_id>/`
+/// 这一跑的输出目录；渠道没有该目录，只认 item 里的申报，故单独一个入口。
+pub(crate) fn turn_artifacts(cwd: &Path, turn: &Value) -> Vec<PathBuf> {
+    let Ok(root) = cwd.canonicalize() else {
+        return Vec::new();
+    };
+    if !is_local_absolute(&root) {
+        return Vec::new();
+    }
+    let Some(items) = turn.get("items").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    items
+        .iter()
+        .flat_map(|item| declared_artifact_paths(item, cwd))
+        .chain(
+            items
+                .iter()
+                .flat_map(|item| file_change_paths(item, Some(cwd))),
+        )
+        .filter_map(|path| checked_workspace_path(cwd, &root, &path))
+        .filter(|path| path.is_file() && seen.insert(path.clone()))
+        .collect()
+}
+
+/// 解析 `report_artifacts` 的 `functionCallOutput`，取出模型申报的路径。
+///
+/// `output` 在协议里是 `FunctionCallOutputBody`：文本走 `Text(String)`（序列化为
+/// 裸字符串），内容项走数组。这里对两种形状都做尽力解析，其余类型一律跳过。
+pub(super) fn declared_artifact_paths(item: &Value, cwd: &Path) -> Vec<PathBuf> {
+    let is_report = item.get("type").and_then(Value::as_str) == Some("functionCallOutput")
+        && item
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case(REPORT_ARTIFACTS_TOOL));
+    if !is_report {
+        return Vec::new();
+    }
+    let Some(artifacts) = item
+        .get("output")
+        .and_then(report_output_text)
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|body| body.get("artifacts").and_then(Value::as_array).cloned())
+    else {
+        return Vec::new();
+    };
+    artifacts
+        .iter()
+        .filter_map(|artifact| {
+            let raw = artifact.get("path").and_then(Value::as_str)?.trim();
+            if raw.is_empty() || raw.contains('\0') {
+                return None;
+            }
+            resolve_local_path(raw, Some(cwd))
+        })
+        .collect()
+}
+
+/// `FunctionCallOutputBody` 尽力转文本：`Text(String)` 或内容项数组里的 text 条目。
+fn report_output_text(output: &Value) -> Option<String> {
+    if let Some(text) = output.as_str() {
+        return Some(text.to_string());
+    }
+    let items = output.as_array()?;
+    let joined: Vec<&str> = items
+        .iter()
+        .filter_map(|item| {
+            (item.get("type").and_then(Value::as_str) == Some("input_text")
+                || item.get("type").and_then(Value::as_str) == Some("text"))
+            .then(|| item.get("text").and_then(Value::as_str))
+            .flatten()
+        })
+        .collect();
+    (!joined.is_empty()).then(|| joined.join(""))
+}
+
 /// Only outputs attributable to this run are eligible for outbound attachments.
 /// A link in an assistant reply can point to an existing, unrelated file.
 pub(crate) fn delivery_files(
@@ -225,7 +320,7 @@ pub(crate) fn delivery_files(
         .collect()
 }
 
-fn checked_workspace_path(cwd: &Path, root: &Path, path: &Path) -> Option<PathBuf> {
+pub(super) fn checked_workspace_path(cwd: &Path, root: &Path, path: &Path) -> Option<PathBuf> {
     let relative = path
         .strip_prefix(cwd)
         .or_else(|_| path.strip_prefix(root))
@@ -340,7 +435,7 @@ fn resolve_local_path(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     is_local_absolute(&resolved).then_some(resolved)
 }
 
-fn is_local_absolute(path: &Path) -> bool {
+pub(super) fn is_local_absolute(path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
@@ -425,6 +520,98 @@ mod tests {
         let artifacts = collect_artifacts(&run, None, None);
         assert_eq!(artifacts.len(), 1);
         assert_eq!(artifacts[0].name, "盘后结果.csv");
+        Ok(())
+    }
+
+    /// 渠道回复带文件的核心约束：模型在 `report_artifacts` 里填的路径可以指向任意
+    /// 位置，只有落在 `cwd` 内、非点文件、非软链的才允许出站。
+    #[test]
+    fn turn_artifacts_only_trust_workspace_declarations() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let workspace = tempfile::tempdir()?;
+        let outside = tempfile::tempdir()?;
+        let cwd = workspace.path();
+        std::fs::write(cwd.join("报告.csv"), "ok")?;
+        std::fs::write(cwd.join(".env"), "secret")?;
+        std::fs::write(outside.path().join("id_rsa"), "leaked")?;
+
+        let declared = json!({"artifacts": [
+            {"name": "报告.csv", "path": cwd.join("报告.csv"), "status": "created"},
+            {"name": ".env", "path": cwd.join(".env"), "status": "created"},
+            {"name": "id_rsa", "path": outside.path().join("id_rsa"), "status": "created"},
+            {"name": "missing.csv", "path": cwd.join("missing.csv"), "status": "created"},
+            {"name": "dotdot", "path": cwd.join("..").join("escape.md"), "status": "created"}
+        ]});
+        let turn = json!({"items": [{
+            "type": "functionCallOutput",
+            "name": "report_artifacts",
+            "output": declared.to_string(),
+        }]});
+
+        let files = turn_artifacts(cwd, &turn);
+        let names: Vec<String> = files
+            .iter()
+            .filter_map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        assert_eq!(names, ["报告.csv"], "只允许工作区内非点文件的真实文件");
+        Ok(())
+    }
+
+    /// 模型漏调 `report_artifacts` 时，`apply_patch` 的 `fileChange` 仍能带出文件；
+    /// 两种来源去重，删除类变更不出站。
+    #[test]
+    fn turn_artifacts_merge_declarations_and_file_changes() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let workspace = tempfile::tempdir()?;
+        let cwd = workspace.path();
+        std::fs::write(cwd.join("a.md"), "a")?;
+        std::fs::write(cwd.join("b.md"), "b")?;
+        std::fs::write(cwd.join("gone.md"), "g")?;
+
+        let turn = json!({"items": [
+            {
+                "type": "functionCallOutput",
+                "name": "report_artifacts",
+                "output": json!({"artifacts": [
+                    {"name": "a.md", "path": cwd.join("a.md"), "status": "created"}
+                ]}).to_string(),
+            },
+            {"type": "fileChange", "status": "completed", "changes": [
+                {"path": cwd.join("a.md"), "kind": {"type": "add"}},
+                {"path": cwd.join("b.md"), "kind": {"type": "update", "movePath": null}},
+                {"path": cwd.join("gone.md"), "kind": {"type": "delete"}}
+            ]},
+            {"type": "functionCallOutput", "name": "exec_command", "output": "ignored"},
+        ]});
+
+        let mut names: Vec<String> = turn_artifacts(cwd, &turn)
+            .iter()
+            .filter_map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            ["a.md", "b.md"],
+            "a.md 去重、删除项不出站、非 report 工具忽略"
+        );
+        Ok(())
+    }
+
+    /// `output` 走 `FunctionCallOutputBody::ContentItems` 时也要能解析。
+    #[test]
+    fn turn_artifacts_parse_content_items_output() -> Result<(), Box<dyn std::error::Error>> {
+        let workspace = tempfile::tempdir()?;
+        let cwd = workspace.path();
+        std::fs::write(cwd.join("图表.html"), "ok")?;
+        let body = json!({"artifacts": [
+            {"name": "图表.html", "path": cwd.join("图表.html"), "status": "created"}
+        ]});
+        let turn = json!({"items": [{
+            "type": "functionCallOutput",
+            "name": "report_artifacts",
+            "output": [{"type": "input_text", "text": body.to_string()}],
+        }]});
+        assert_eq!(turn_artifacts(cwd, &turn).len(), 1);
         Ok(())
     }
 

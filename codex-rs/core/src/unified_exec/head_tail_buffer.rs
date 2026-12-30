@@ -1,18 +1,48 @@
 use crate::unified_exec::UNIFIED_EXEC_OUTPUT_MAX_BYTES;
 use crate::unified_exec::format_output_omission_marker;
+use codex_history::SpilledOutputRef;
 use std::collections::VecDeque;
+
+/// Receives bytes this buffer drops from the middle, in stream order, so the
+/// caller can spill the omitted segment instead of losing it.
+pub(crate) trait OmittedBytesSink: Send {
+    fn write_omitted(&mut self, bytes: &[u8]);
+
+    /// Finalizes the spill and returns its pointer, if anything was written.
+    fn finish(&mut self) -> Option<SpilledOutputRef>;
+}
 
 /// A capped buffer that preserves a stable prefix ("head") and suffix ("tail"),
 /// dropping the middle once it exceeds the configured maximum. The buffer is
 /// symmetric meaning 50% of the capacity is allocated to the head and 50% is
 /// allocated to the tail.
-#[derive(Debug, Default)]
-#[cfg_attr(test, derive(Eq, PartialEq))]
+#[derive(Default)]
 pub(crate) struct HeadTailBuffer<const MAX_BYTES: usize = UNIFIED_EXEC_OUTPUT_MAX_BYTES> {
     head: Vec<u8>,
     tail: VecDeque<u8>,
     omitted_bytes: usize,
+    sink: Option<Box<dyn OmittedBytesSink>>,
 }
+
+impl<const MAX_BYTES: usize> std::fmt::Debug for HeadTailBuffer<MAX_BYTES> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeadTailBuffer")
+            .field("head", &self.head)
+            .field("tail", &self.tail)
+            .field("omitted_bytes", &self.omitted_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<const MAX_BYTES: usize> PartialEq for HeadTailBuffer<MAX_BYTES> {
+    fn eq(&self, other: &Self) -> bool {
+        self.head == other.head
+            && self.tail == other.tail
+            && self.omitted_bytes == other.omitted_bytes
+    }
+}
+
+impl<const MAX_BYTES: usize> Eq for HeadTailBuffer<MAX_BYTES> {}
 
 impl<const MAX_BYTES: usize> HeadTailBuffer<MAX_BYTES> {
     const HEAD_BUDGET: usize = MAX_BYTES / 2;
@@ -37,6 +67,14 @@ impl<const MAX_BYTES: usize> HeadTailBuffer<MAX_BYTES> {
         self.retained_bytes().saturating_add(self.omitted_bytes)
     }
 
+    pub(crate) fn set_omitted_sink(&mut self, sink: Box<dyn OmittedBytesSink>) {
+        self.sink = Some(sink);
+    }
+
+    pub(crate) fn take_omitted_sink(&mut self) -> Option<Box<dyn OmittedBytesSink>> {
+        self.sink.take()
+    }
+
     /// Append a chunk of bytes to the buffer.
     ///
     /// Bytes are first added to the head until the head budget is full; any
@@ -53,6 +91,7 @@ impl<const MAX_BYTES: usize> HeadTailBuffer<MAX_BYTES> {
             head,
             tail: _,
             omitted_bytes: _,
+            sink: _,
         } = self;
 
         let remaining_head = Self::HEAD_BUDGET.saturating_sub(head.len());
@@ -70,6 +109,7 @@ impl<const MAX_BYTES: usize> HeadTailBuffer<MAX_BYTES> {
             head: _,
             tail,
             omitted_bytes,
+            sink,
         } = self;
 
         let remaining_tail = Self::TAIL_BUDGET.saturating_sub(tail.len());
@@ -77,16 +117,23 @@ impl<const MAX_BYTES: usize> HeadTailBuffer<MAX_BYTES> {
         *omitted_bytes = omitted_bytes.saturating_add(excess_tail);
 
         // Discard old tail bytes first, then skip any excess incoming bytes.
+        // Both discarded runs go to the sink in stream order.
+        let mut discarded: Vec<u8> = Vec::new();
         let chunk = match excess_tail.checked_sub(tail.len()) {
             None => {
-                tail.drain(..excess_tail);
+                discarded.extend(tail.drain(..excess_tail));
                 chunk
             }
             Some(skip) => {
+                discarded.extend(tail.iter().copied());
                 tail.clear();
+                discarded.extend_from_slice(&chunk[..skip]);
                 &chunk[skip..]
             }
         };
+        if let Some(sink) = sink {
+            sink.write_omitted(&discarded);
+        }
         tail.extend(chunk);
     }
 
@@ -130,6 +177,9 @@ impl<const MAX_BYTES: usize> HeadTailBuffer<MAX_BYTES> {
             head,
             tail,
             omitted_bytes,
+            // A source buffer's sink is not merged; only the transcript buffer
+            // carries one and it is never a push_buffer source.
+            sink: _source_sink,
         } = buffer;
 
         self.omitted_bytes = self.omitted_bytes.saturating_add(omitted_bytes);
@@ -148,6 +198,12 @@ impl<const MAX_BYTES: usize> HeadTailBuffer<MAX_BYTES> {
                 .omitted_bytes
                 .saturating_add(self.tail.len())
                 .saturating_add(overflow.len());
+            // Displaced bytes precede the source tail in stream order.
+            if let Some(sink) = self.sink.as_mut() {
+                let mut discarded: Vec<u8> = self.tail.iter().copied().collect();
+                discarded.extend_from_slice(overflow);
+                sink.write_omitted(&discarded);
+            }
             self.tail = tail;
         } else {
             self.push_tail(overflow);

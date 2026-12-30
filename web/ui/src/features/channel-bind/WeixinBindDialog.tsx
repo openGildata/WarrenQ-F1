@@ -11,6 +11,10 @@ import {
   postWeixinQrVerify,
 } from "../../entities/channel/api";
 import type { WeixinAccount } from "../../entities/channel/types";
+import { Button } from "../../shared/ui-kit/Button";
+import { Input } from "../../shared/ui-kit/Input";
+import { Loading } from "../../shared/ui-kit/Loading";
+import { Modal } from "../../shared/ui-kit/Modal";
 import "./channel-bind.css";
 
 export function WeixinBindDialog({
@@ -178,47 +182,68 @@ export function WeixinBindDialog({
   }
 
   return (
-    <div className="channel-register-dialog__backdrop" onClick={onClose}>
-      <div className="channel-register-dialog" onClick={(e) => e.stopPropagation()}>
-        <h3>扫码连接微信助手</h3>
-        <div className="muted">
+    <Modal
+      open
+      mode="info"
+      title="扫码连接微信助手"
+      width="560px"
+      onCancel={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>关闭</Button>
+          {verifyMode ? (
+            <Button type="primary" onClick={() => void handleVerify()}>
+              提交数字
+            </Button>
+          ) : !polling ? (
+            <Button type="primary" onClick={() => void handleStart()}>
+              {accounts.length > 0 ? "新增扫码" : "扫码连接"}
+            </Button>
+          ) : (
+            <Button type="primary" disabled>
+              等待中…
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div className="channel-modal__body">
+        <p className="channel-modal__desc">
           手机微信扫码确认后自动登录，多次扫码同号只保留最新账号。扫码完成后微信发消息即自动回复。
-        </div>
+        </p>
         {loading ? (
-          <div className="muted">加载中…</div>
+          <Loading text="加载中…" />
         ) : (
           <>
             {accounts.length > 0 && (
-              <div className="channel-register-dialog__reply">
+              <div className="channel-modal__accounts">
                 {accounts.map((a) => (
-                  <div key={a.accountId} className="channel-card__row">
+                  <div key={a.accountId} className="channel-modal__account-row">
                     <span>
                       {a.accountId}
                       {a.userId ? `（${a.userId}）` : ""}
                     </span>
-                    <button type="button" onClick={() => void handleUnbind(a.accountId)}>
+                    <Button size="small" onClick={() => void handleUnbind(a.accountId)}>
                       解绑
-                    </button>
+                    </Button>
                   </div>
                 ))}
               </div>
             )}
             {sessionKey && qrcodeUrl ? (
               <>
-                <div style={{ display: "flex", justifyContent: "center", padding: "12px 0" }}>
+                <div className="channel-modal__qr">
                   <QRCodeSVG value={qrcodeUrl} size={220} />
                 </div>
-                <div className="muted">{statusMsg || "等待扫码…"}</div>
-                <div className="muted" style={{ wordBreak: "break-all" }}>
-                  扫码内容：{qrcodeUrl}
-                </div>
+                <p className="channel-modal__desc">{statusMsg || "等待扫码…"}</p>
+                <p className="channel-modal__desc channel-modal__qr-code">扫码内容：{qrcodeUrl}</p>
                 {verifyMode && (
-                  <label>
-                    手机端数字
-                    <input
+                  <label className="channel-modal__field">
+                    <span>手机端数字</span>
+                    <Input
                       value={verifyCode}
-                      onChange={(e) => setVerifyCode(e.target.value)}
                       placeholder="输入手机微信显示的数字"
+                      onChange={({ value }) => setVerifyCode(value)}
                     />
                   </label>
                 )}
@@ -226,31 +251,13 @@ export function WeixinBindDialog({
               </>
             ) : (
               <>
-                {accounts.length === 0 && <div className="muted">尚未连接任何微信账号。</div>}
+                {accounts.length === 0 && <p className="channel-modal__desc">尚未连接任何微信账号。</p>}
                 {error && <div className="error">{error}</div>}
               </>
             )}
           </>
         )}
-        <div className="channel-register-dialog__actions">
-          <button type="button" onClick={onClose}>
-            关闭
-          </button>
-          {verifyMode ? (
-            <button type="button" className="primary" onClick={() => void handleVerify()}>
-              提交数字
-            </button>
-          ) : !polling ? (
-            <button type="button" className="primary" onClick={() => void handleStart()}>
-              {accounts.length > 0 ? "新增扫码" : "扫码连接"}
-            </button>
-          ) : (
-            <button type="button" className="primary" disabled>
-              等待中…
-            </button>
-          )}
-        </div>
       </div>
-    </div>
+    </Modal>
   );
 }

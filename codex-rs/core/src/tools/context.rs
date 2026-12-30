@@ -5,6 +5,7 @@ use crate::session::turn_context::TurnContext;
 use crate::turn_diff_tracker::TurnDiffTracker;
 use crate::unified_exec::format_output_omission_marker;
 use crate::unified_exec::resolve_max_tokens;
+use codex_history::SpilledOutputRef;
 use codex_protocol::ResponseItemId;
 use codex_protocol::mcp::CallToolResult;
 use codex_protocol::models::FunctionCallOutputBody;
@@ -14,6 +15,7 @@ use codex_protocol::models::ResponseInputItem;
 use codex_protocol::models::ResponseItem;
 use codex_protocol::models::function_call_output_content_items_to_text;
 use codex_tools::LoadableToolSpec;
+use codex_tools::SpilledOutputInfo;
 use codex_tools::ToolName;
 use codex_utils_audio::estimate_audio_token_count;
 use codex_utils_output_truncation::TruncationPolicy;
@@ -152,6 +154,13 @@ impl ToolOutput for McpToolOutput {
 
     fn fallback_token_limit_override(&self) -> Option<usize> {
         Some(with_serialization_allowance(self.truncation_policy).token_budget())
+    }
+
+    fn spill_text(&self) -> Option<String> {
+        // `response_payload` truncates the model-visible preview itself, so
+        // the envelope no longer carries the remainder. The log rendering
+        // keeps the full structured result and is the spill source.
+        Some(self.log_output())
     }
 
     fn to_response_item(&self, call_id: &str, _payload: &ToolPayload) -> ResponseInputItem {
@@ -390,6 +399,10 @@ pub struct ExecCommandToolOutput {
     pub original_token_count: Option<usize>,
     /// Bytes omitted by the output collection cap before model-facing truncation.
     pub output_omitted_bytes: Option<NonZeroUsize>,
+    /// The omitted middle segment spilled to the local store, when the
+    /// transcript sink captured it. Points at the middle bytes only; the
+    /// head/tail in `raw_output` are not part of the spilled file.
+    pub spilled_output: Option<SpilledOutputRef>,
     pub hook_command: Option<String>,
     /// 面向模型的环境说明（如「沙箱内已把商店别名 pwsh 换成 powershell.exe，
     /// 请按 5.1 语法写」）。渲染在 header 顶部，不混进命令 stdout。
@@ -411,6 +424,29 @@ impl ToolOutput for ExecCommandToolOutput {
 
     fn success_for_logging(&self) -> bool {
         true
+    }
+
+    fn spill_text(&self) -> Option<String> {
+        // `response_text` truncates at `max_output_tokens` (model-chosen, often
+        // tiny) before history ever sees the output, so the envelope alone
+        // would never trigger a spill for sub-1MiB exec output. Return the
+        // full collected stdout as the spill source; the dispatcher still
+        // applies the history budget and skips this when the transcript sink
+        // already spilled the true omitted middle segment.
+        Some(String::from_utf8_lossy(&self.raw_output).into_owned())
+    }
+
+    fn spilled_output(&self) -> Option<SpilledOutputInfo> {
+        self.spilled_output
+            .as_ref()
+            .map(|spilled| SpilledOutputInfo {
+                output_id: spilled.output_id.clone(),
+                kind: spilled.kind.clone(),
+                tool: spilled.tool.clone(),
+                call_id: spilled.call_id.clone(),
+                bytes: spilled.bytes,
+                lines: spilled.lines,
+            })
     }
 
     fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem {
@@ -460,6 +496,8 @@ impl ToolOutput for ExecCommandToolOutput {
             session_id: Option<i32>,
             #[serde(skip_serializing_if = "Option::is_none")]
             original_token_count: Option<usize>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            spilled_output_id: Option<String>,
             output: String,
         }
 
@@ -469,6 +507,10 @@ impl ToolOutput for ExecCommandToolOutput {
             exit_code: self.exit_code,
             session_id: self.process_id,
             original_token_count: self.original_token_count,
+            spilled_output_id: self
+                .spilled_output
+                .as_ref()
+                .map(|spilled| spilled.output_id.clone()),
             output: match self.max_output_tokens {
                 Some(max_tokens) => self.truncated_output(max_tokens),
                 None => String::from_utf8_lossy(&self.raw_output).to_string(),
@@ -498,23 +540,31 @@ impl ExecCommandToolOutput {
     fn truncated_output_with_policy(&self, policy: TruncationPolicy) -> String {
         let text = String::from_utf8_lossy(&self.raw_output).to_string();
         let Some(omitted_bytes) = self.output_omitted_bytes else {
-            return formatted_truncate_text(&text, policy);
+            let formatted = formatted_truncate_text(&text, policy);
+            return self.append_spill_trailer(formatted);
         };
 
         let marker = format_output_omission_marker(omitted_bytes.get());
         if text.len() <= policy.byte_budget() {
-            return if text.contains(&marker) {
+            let base = if text.contains(&marker) {
                 text
             } else {
                 format!("{marker}\n{text}")
             };
+            return self.append_spill_trailer(base);
         }
 
         let original_token_count = self
             .original_token_count
             .unwrap_or_else(|| approx_token_count(&text));
         let truncated = truncate_text(&text, policy);
-        let omission_notice = if truncated.contains(&marker) {
+        let omission_notice = if let Some(spilled) = self.spilled_output.as_ref() {
+            if truncated.contains(&spilled.output_id) {
+                String::new()
+            } else {
+                format!("{}\n", spilled.trailer())
+            }
+        } else if truncated.contains(&marker) {
             String::new()
         } else {
             format!("{marker}\n")
@@ -522,6 +572,16 @@ impl ExecCommandToolOutput {
         format!(
             "Warning: truncated output (original token count: {original_token_count})\n{omission_notice}\n{truncated}"
         )
+    }
+
+    fn append_spill_trailer(&self, text: String) -> String {
+        let Some(spilled) = self.spilled_output.as_ref() else {
+            return text;
+        };
+        if text.contains(&spilled.output_id) {
+            return text;
+        }
+        format!("{text}\n{}", spilled.trailer())
     }
 
     fn response_header(&self) -> String {

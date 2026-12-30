@@ -8,7 +8,29 @@ license: Complete terms in LICENSE.txt
 
 ## Overview
 
-This guide covers essential PDF processing operations using Python libraries and command-line tools. For advanced features, JavaScript libraries, and detailed examples, see REFERENCE.md. If you need to fill out a PDF form, read FORMS.md and follow its instructions.
+This guide covers essential PDF processing operations using Python libraries and command-line tools. For advanced features, JavaScript libraries, and detailed examples, see reference.md. If you need to fill out a PDF form, read forms.md and follow its instructions.
+
+## Dependencies
+
+None of the libraries below are bundled with this skill, and they are not preinstalled on a clean machine. Probe before use; if an import fails, install only the missing package into the user environment (never into a document workspace):
+
+```powershell
+python -m pip install pypdf pdfplumber pdf2image Pillow
+```
+
+```bash
+python3 -m pip install pypdf pdfplumber pdf2image Pillow
+```
+
+- `pypdf` — merge/split/read/encrypt PDFs, fillable form fields (`scripts/check_fillable_fields.py`, `extract_form_field_info.py`, `fill_fillable_fields.py`, `fill_pdf_form_with_annotations.py`)
+- `pdfplumber` — text/table extraction, form-structure analysis (`scripts/extract_form_structure.py`)
+- `pdf2image` + Poppler (`pdftoppm`/`pdftotext` on PATH) — PDF-to-image conversion (`scripts/convert_pdf_to_images.py`), OCR preparation. Installing `pdf2image` alone is not enough: Poppler is a separate binary dependency. On Windows, install Poppler (e.g. `scoop install poppler`, `choco install poppler`, or a Windows Poppler build), add its `bin` directory to PATH, and verify with `pdftoppm -v`
+- `Pillow` — validation images (`scripts/create_validation_image.py`)
+- `reportlab` — creating PDFs from scratch (Quick Reference below)
+- `pypdfium2` — optional only, for the advanced rendering/text-extraction examples in `reference.md` (`import pypdfium2 as pdfium`); install only if following those examples: `python -m pip install pypdfium2`
+- `qpdf` — optional CLI merge/split; `pytesseract` + Tesseract — optional OCR of scanned PDFs
+
+The bundled scripts import these lazily: `--help` and usage errors work without them, and a missing library exits with the install command above instead of a traceback.
 
 ## Quick Start
 
@@ -304,11 +326,11 @@ with open("encrypted.pdf", "wb") as output:
 | Create PDFs | reportlab | Canvas or Platypus |
 | Command line merge | qpdf | `qpdf --empty --pages ...` |
 | OCR scanned PDFs | pytesseract | Convert to image first |
-| Fill PDF forms | pdf-lib or pypdf (see FORMS.md) | See FORMS.md |
+| Fill PDF forms | pdf-lib or pypdf (see forms.md) | See forms.md |
 
 ## Next Steps
 
-- For advanced pypdfium2 usage, see REFERENCE.md
-- For JavaScript libraries (pdf-lib), see REFERENCE.md
-- If you need to fill out a PDF form, follow the instructions in FORMS.md
-- For troubleshooting guides, see REFERENCE.md
+- For advanced pypdfium2 usage, see reference.md
+- For JavaScript libraries (pdf-lib), see reference.md
+- If you need to fill out a PDF form, follow the instructions in forms.md
+- For troubleshooting guides, see reference.md

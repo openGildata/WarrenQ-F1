@@ -1,6 +1,6 @@
 [package]
 name = "codex-web-server"
-version = "0.1.0"
+version = "1.1.15"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -32,7 +32,9 @@ md5 = "0.8"
 sha2 = "0.10"
 hex = "0.4"
 percent-encoding = "2"
-pulldown-cmark = { version = "0.10", default-features = false }
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls-tls", "rustls-tls"] }
+pulldown-cmark = { version = "0.10", default-features = false, features = ["html"] }
+png = "0.17"
 feishu-ws = "0.1"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 serde_yaml = "0.9"

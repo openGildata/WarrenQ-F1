@@ -75,6 +75,7 @@ codex-image-generation-extension = { workspace = true }
 codex-memories-extension = { workspace = true }
 codex-web-search-extension = { workspace = true }
 codex-jy-financial-data-extension = { workspace = true }
+codex-python-exec-extension = { workspace = true }
 codex-websocket-auth = { workspace = true }
 codex-memories-write = { workspace = true }
 codex-mcp = { workspace = true }

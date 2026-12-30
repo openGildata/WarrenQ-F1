@@ -35,6 +35,7 @@ import { FolderIcon } from "../../shared/ui-kit/icons";
 import { fetchModels } from "../../api/xiaoq";
 import type { ModelItem } from "../../api/types";
 import { fetchExpertList } from "../../entities/expert/api";
+import { ensureExpertReady } from "../../entities/expert/ensureExpertReady";
 import { fetchWorkspaceFiles } from "../../entities/workspace/api";
 import { currentWorkspace, useWebStore } from "../../app/store";
 import { navigate } from "../../app/routing";
@@ -608,6 +609,13 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(
         },
         replace,
       );
+      // 输入框选中（`/` 弹窗 + 专家下拉共用）：插入即返回，后台静默补齐依赖技能，不阻塞输入。
+      const slug = (item.slug ?? "").trim() || item.skillKey.trim();
+      const cwd = ws?.cwd?.trim() ?? "";
+      if (!slug || !cwd) return;
+      void ensureExpertReady({ slug, cwd }).catch((e) => {
+        console.warn("[composer] ensureExpertReady failed", e);
+      });
     }
 
     function insertFileOption(

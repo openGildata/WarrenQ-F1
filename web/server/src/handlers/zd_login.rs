@@ -1,20 +1,20 @@
 use std::time::Duration;
 
-use aws_lc_rs::cipher::{AES_128, EncryptionContext, PaddedBlockEncryptingKey, UnboundCipherKey};
+use aws_lc_rs::cipher::{EncryptionContext, PaddedBlockEncryptingKey, UnboundCipherKey, AES_128};
 use axum::{
-    Json,
     extract::State,
     http::{HeaderMap, StatusCode},
+    Json,
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
-use reqwest::{Client, Url, redirect::Policy};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use reqwest::{redirect::Policy, Client, Url};
 use rsa::{
-    Pkcs1v15Encrypt, RsaPublicKey,
     pkcs8::DecodePublicKey,
     rand_core::{OsRng, RngCore},
+    Pkcs1v15Encrypt, RsaPublicKey,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use crate::infra::state::AppState;
 
@@ -386,19 +386,19 @@ pub async fn send_zd_login_sms(
 #[cfg(test)]
 mod tests {
     use std::sync::{
-        Arc,
         atomic::{AtomicUsize, Ordering},
+        Arc,
     };
 
     use aws_lc_rs::cipher::{DecryptionContext, PaddedBlockDecryptingKey};
-    use axum::{Router, routing::post};
-    use rsa::{RsaPrivateKey, pkcs8::EncodePublicKey};
+    use axum::{routing::post, Router};
+    use rsa::{pkcs8::EncodePublicKey, RsaPrivateKey};
 
     use super::*;
 
     #[tokio::test]
-    async fn login_and_sms_follow_the_terminal_wire_contract()
-    -> Result<(), Box<dyn std::error::Error>> {
+    async fn login_and_sms_follow_the_terminal_wire_contract(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let origin = format!("http://{}", listener.local_addr()?);
         let login_base = format!("{origin}/dynamic///");

@@ -326,6 +326,12 @@ impl<'a> ToolRuntime<UnifiedExecRequest, UnifiedExecAttempt> for UnifiedExecRunt
             .map(|metrics| metrics.started_at.elapsed());
         let shell_snapshot_location = shell_snapshot.as_ref().map(|snapshot| snapshot.path());
         let mut env = exec_env_for_sandbox_permissions(&req.env, launch_sandbox_permissions);
+        // exec 会话强制 Python UTF-8：样本 ord=280/287 因解释器默认编码读缓存 JSON 中文乱码（退出 0 的假成功）。
+        // 与 JY-Compute（coderun.rs）同口径，用户/工具显式设置的值优先，不覆盖。
+        env.entry("PYTHONUTF8".to_string())
+            .or_insert_with(|| "1".to_string());
+        env.entry("PYTHONIOENCODING".to_string())
+            .or_insert_with(|| "utf-8".to_string());
         let snapshot_credential_context = if let Some(snapshot) = shell_snapshot.as_ref()
             && (managed_network.is_some() || req.shell.is_posix_login())
         {

@@ -337,7 +337,7 @@ async fn multi_agent_v2_tools_emit_collaborator_analytics() -> Result<()> {
     let calls = [
         (
             "spawn_agent",
-            json!({"task_name": "worker", "message": "PRIVATE_CHILD", "fork_turns": "none"}),
+            json!({"task_name": "worker", "title": "Worker task", "message": "PRIVATE_CHILD", "fork_turns": "none"}),
         ),
         (
             "send_message",

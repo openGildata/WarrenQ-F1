@@ -176,7 +176,7 @@ fn extract_weixin_text(msg: &serde_json::Value, evt: &serde_json::Value) -> Stri
 
 /// 超长按 4000 字符分片（源 `outbound-chunker.ts:chunkWeixinText` 保守值，不放大到平台未证实上限）。
 pub fn split_text(text: &str, limit: usize) -> Vec<String> {
-    if text.len() <= limit {
+    if text.chars().count() <= limit {
         return vec![text.to_string()];
     }
     text.chars()
@@ -306,10 +306,10 @@ async fn api_get(
 }
 
 fn truncate(s: &str, n: usize) -> String {
-    if s.len() <= n {
+    if s.chars().count() <= n {
         s.to_string()
     } else {
-        format!("{}…", &s[..n])
+        format!("{}…", s.chars().take(n).collect::<String>())
     }
 }
 

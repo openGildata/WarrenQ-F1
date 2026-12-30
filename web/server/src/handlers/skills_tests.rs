@@ -2,8 +2,8 @@ use std::error::Error;
 use std::io::{Cursor, Write};
 
 use tempfile::TempDir;
-use zip::CompressionMethod;
 use zip::write::SimpleFileOptions;
+use zip::CompressionMethod;
 
 use super::*;
 
@@ -68,11 +68,10 @@ fn install_market_skill_writes_origin_and_scans() -> Result<(), Box<dyn Error>> 
     assert_eq!(outcome.root, "agents");
     assert_eq!(outcome.version.as_deref(), Some("1.2.3"));
     assert!(temp.path().join(".agents/skills/demo/SKILL.md").is_file());
-    assert!(
-        temp.path()
-            .join(".agents/skills/demo/scripts/run.sh")
-            .is_file()
-    );
+    assert!(temp
+        .path()
+        .join(".agents/skills/demo/scripts/run.sh")
+        .is_file());
 
     let origin = read_origin_json(&temp.path().join(".agents/skills/demo"));
     let Some(origin) = origin else {
@@ -111,11 +110,10 @@ fn install_wqcode_root_writes_project_dot_dir() -> Result<(), Box<dyn Error>> {
     let outcome = install_archive(temp.path(), home.path(), SkillRoot::Wqcode, &opts, &bytes)?;
     assert!(outcome.ok);
     assert_eq!(outcome.root, want_id);
-    assert!(
-        temp.path()
-            .join(format!("{want_dir}/skills/demo/SKILL.md"))
-            .is_file()
-    );
+    assert!(temp
+        .path()
+        .join(format!("{want_dir}/skills/demo/SKILL.md"))
+        .is_file());
     let items = scan_local_skills(temp.path(), home.path(), None)?;
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].root, want_id);
@@ -181,12 +179,10 @@ fn install_requires_existing_dir_unless_forced() -> Result<(), Box<dyn Error>> {
     let items = scan_local_skills(temp.path(), home.path(), None)?;
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].version.as_deref(), Some("2.0.0"));
-    assert!(
-        !temp
-            .path()
-            .join(".agents/skills/demo/scripts/run.sh")
-            .exists()
-    );
+    assert!(!temp
+        .path()
+        .join(".agents/skills/demo/scripts/run.sh")
+        .exists());
     Ok(())
 }
 

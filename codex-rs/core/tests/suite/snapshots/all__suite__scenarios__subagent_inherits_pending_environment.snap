@@ -28,10 +28,12 @@ Scenario: A parent spawns a child before the selected environment is configured.
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <ENVIRONMENTS_INSTRUCTIONS>
 02:message/developer:
-    You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
+    Act as the primary agent in a team of agents collaborating to fulfill the user's goals; your team path is `/root`.
     <STANDARD_MULTI_AGENT_INSTRUCTIONS>
 03:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
+    <multi_agent_mode>Proactive multi-agent delegation is active.
+
+    Before starting substantial work, classify the task by size (count steps as sequential major phases, not... not redo delegated work yourself.</multi_agent_mode> [hash=e4a0460673794551]
 04:message/user:
     <environment_context>
       <environments>
@@ -75,9 +77,7 @@ Scenario: A parent spawns a child before the selected environment is configured.
 02:message/developer:
     You are an agent in a team of agents collaborating to complete a task.
     <STANDARD_MULTI_AGENT_INSTRUCTIONS>
-03:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
-04:message/user:
+03:message/user:
     <environment_context>
       <environments>
         <environment id="<ENVIRONMENT>">
@@ -88,11 +88,11 @@ Scenario: A parent spawns a child before the selected environment is configured.
       <current_date><CURRENT_DATE></current_date>
       <timezone><HOST_TIMEZONE></timezone>
     </environment_context>
-05:agent_message
+04:agent_message
 -- request 4 (request; child receives the ready result and updated environment) --
-06:function_call/functions.wait_for_environment:{"environment_id":"<ENVIRONMENT>"}
-07:function_call_output:{"environment_id":"<ENVIRONMENT>","status":"ready"}
-08:message/user:
+05:function_call/functions.wait_for_environment:{"environment_id":"<ENVIRONMENT>"}
+06:function_call_output:{"environment_id":"<ENVIRONMENT>","status":"ready"}
+07:message/user:
     <environment_context>
       <cwd><CWD></cwd>
       <shell><HOST_SHELL></shell>
@@ -125,10 +125,12 @@ Scenario: A parent spawns a child before the selected environment is configured.
     [01] <PERMISSIONS_INSTRUCTIONS>
     [02] <ENVIRONMENTS_INSTRUCTIONS>
 02:message/developer:
-    You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
+    Act as the primary agent in a team of agents collaborating to fulfill the user's goals; your team path is `/root`.
     <STANDARD_MULTI_AGENT_INSTRUCTIONS>
 03:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
+    <multi_agent_mode>Proactive multi-agent delegation is active.
+
+    Before starting substantial work, classify the task by size (count steps as sequential major phases, not... not redo delegated work yourself.</multi_agent_mode> [hash=e4a0460673794551]
 04:message/user:
     <environment_context>
       <environments>
@@ -145,7 +147,7 @@ Scenario: A parent spawns a child before the selected environment is configured.
 06:function_call/collaboration.spawn_agent:{"fork_turns":"none","message":"Wait for the shared workspace to become ready.","task_name":"worker"}
 07:function_call_output:{"task_name":"/root/worker"}
 08:function_call/collaboration.wait_agent:{"timeout_ms":10000}
-09:function_call_output:{"message":"Wait completed.","timed_out":false}
+09:function_call_output:{"message":"Finished: /root/worker (completed). No sub-agents are still running.\\n\\nRequested timeout of...s":"completed"}],"interrupted":[],"still_running":[]} [hash=97c22a3d22231240]
 10:agent_message
 11:message/user:
     <environment_context>

@@ -5,10 +5,7 @@ import { fetchModels, readConversationReadState, readThreadHistory, resumeThread
 import type { ModelItem } from "../../api/types";
 import { deltaRole, deltaTitle, isDeltaMethod, renderHistoryTurn, renderThreadItem } from "../../api/items";
 import type { ChatMsg } from "../../api/items";
-import type { SessionFile } from "../../api/items";
-import { fetchRecentArtifacts } from "../../api/artifacts";
-import type { RecentArtifactFile } from "../../api/artifacts";
-import { collectSessionArtifacts, mergeRecentArtifacts } from "../../features/conversation/SessionFilesPanel";
+import { leave, show, syncFiles } from "../../features/artifacts/workspace";
 import { Composer } from "../../features/composer/Composer";
 import { MessageBubble } from "../../features/conversation/MessageBubble";
 import { MsgBubble } from "../../features/conversation/MessageStream";
@@ -19,8 +16,12 @@ import type { OverlayEntry } from "../../features/conversation/ThreadOverlay";
 import "../../features/conversation/thread-overlay.css";
 import { QueryIndex } from "../../features/conversation/QueryIndex";
 import { useQueryIndexSync } from "../../features/conversation/useQueryIndexSync";
-import { SessionFilesPanel } from "../../features/conversation/SessionFilesPanel";
+import { collectSessionArtifacts, SessionFilesPanel } from "../../features/conversation/SessionFilesPanel";
 import "../../features/conversation/session-files.css";
+import { ShareBar, ShareResultModal } from "../../features/conversation/ShareBar";
+import "../../features/conversation/share-bar.css";
+import { msgsToShareInput } from "../../features/conversation/useShareRounds";
+import { fetchShareCapability, generateSharePng } from "../../entities/share/api";
 import { currentWorkspace, useWebStore } from "../../app/store";
 import { buildChannelPlatformMap, channelDisplayName, listChannelBindings } from "../../api/channels";
 import { PERMISSION_PRESETS } from "../../api/xiaoq";
@@ -28,6 +29,9 @@ import { DropdownSelect } from "../../shared/ui-kit/DropdownSelect";
 import { useConversationReadReceipt } from "./useConversationReadReceipt";
 import "./chat-page.css";
 import "../../features/conversation/message-bubble.css";
+
+/** 底部提示四态（按 threadId 隔离，双任务并发不串）。 */
+type TurnPhase = "准备中" | "思考中" | "调用工具中" | "回复中";
 
 /** 上下文总窗口产品口径：统一按 1M tokens 展示。 */
 const DEFAULT_CONTEXT_WINDOW = 1000000;
@@ -193,18 +197,25 @@ export function ChatView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeThreadId]);
   const [msgs, setMsgs] = useState<ChatMsg[]>([]);
-  const [sending, setSending] = useState(false);
   const [models, setModels] = useState<ModelItem[]>([]);
   const [switching, setSwitching] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  /** A turn is running server-side (from history or turn/started). */
-  const [hasRunningTurn, setHasRunningTurn] = useState(false);
-  /** Thread that owns the in-flight send (spinner shows only there). */
-  const [sendingThreadId, setSendingThreadId] = useState<string | null>(null);
+  /** 对话分享截图：分享模式 + 轮次勾选 + 生成态 + 结果图（后端 Edge 后台渲染，不支持的系统直接 toast）。 */
+  const [shareMode, setShareMode] = useState(false);
+  const [shareSelected, setShareSelected] = useState<ReadonlySet<number>>(() => new Set());
+  const [shareGenerating, setShareGenerating] = useState(false);
+  const [shareImageUrl, setShareImageUrl] = useState<string | null>(null);
+  const [shareImageBlob, setShareImageBlob] = useState<Blob | null>(null);
+  const [shareFileName, setShareFileName] = useState("");
+  const shareObjectUrlRef = useRef<string | null>(null);
+  /** 本地在途发送（turn/start 已发、turn/started 未到）：按 threadId 隔离，支持双任务并发。 */
+  const [sendingThreads, setSendingThreads] = useState<ReadonlySet<string>>(() => new Set());
+  /** 服务端运行中（busyRef 的渲染镜像）：按 threadId 隔离，切线程不串。 */
+  const [runningThreads, setRunningThreads] = useState<ReadonlySet<string>>(() => new Set());
   /** 上下文占用：used 取 thread/tokenUsage/updated 的 active（实际窗口占用）；window 优先后端 model_context_window，无则回落 1M。total 仅悬停展示累计。 */
   const [usageByThread, setUsageByThread] = useState<Record<string, { used: number; window: number; total: number }>>({});
-  /** 底部提示四态：准备中（刚发送/turn/started）→ 思考中（reasoning delta）/调用工具中（工具 delta）/回复中（agentMessage delta）。 */
-  const [turnPhase, setTurnPhase] = useState<"准备中" | "思考中" | "调用工具中" | "回复中">("准备中");
+  /** 底部提示四态：准备中（刚发送/turn/started）→ 思考中（reasoning delta）/调用工具中（工具 delta）/回复中（agentMessage delta）。按 threadId 隔离。 */
+  const [turnPhaseByThread, setTurnPhaseByThread] = useState<Record<string, TurnPhase>>({});
   const msgsRef = useRef<HTMLDivElement | null>(null);
   const hydratingRepliesRef = useRef(new Map<string, Array<{ item: Record<string, unknown>; turnId: string | null }>>());
   /** 粘底标记：用户滚到距底 120px 内视为跟随；主动上翻历史则暂停抢滚，回到底部自动恢复。 */
@@ -221,18 +232,15 @@ export function ChatView() {
   const lastUserTextRef = useRef(new Map<string, string>());
   /** 已请求过 AI 标题的线程（本页生命周期内只请求一次，服务端还有一次性闸门兜底）。 */
   const titleRequestedRef = useRef(new Set<string>());
-  /** 产物兜底：后端 `files/recent` 按 thread 缓存原文（含 mtime），不轮询（打开 1 次 + turn 终态 1 次）。 */
-  const [recentByThread, setRecentByThread] = useState<Record<string, RecentArtifactFile[]>>({});
-  const recentInflightRef = useRef(new Map<string, Promise<void>>());
-  const recentDebounceRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
-  const recentAbortRef = useRef(new Map<string, AbortController>());
-  const recentScannedAtRef = useRef(new Map<string, number>());
-  /** turn 时间窗（秒→毫秒归一）：历史由 `thread/read` 落定，实时由 `turn/started|completed` 维护，用于 recent 按 mtime 分桶到轮。 */
-  const [turnWindowsByThread, setTurnWindowsByThread] = useState<
-    Record<string, Record<string, { startedAtMs: number | null; completedAtMs: number | null }>>
-  >({});
+  // Product cards come only from the report_artifacts tool call.
   const turnStartAtRef = useRef(new Map<string, number>());
-  const sendingHere = sending && sendingThreadId === activeThreadId;
+  /** 当前线程是否本地在途（按 threadId 隔离，A 发完切 B 再发不覆盖）。 */
+  const sendingHere = activeThreadId ? sendingThreads.has(activeThreadId) : false;
+  /** 当前线程是否服务端运行中（runningThreads 为 busyRef 的渲染镜像）。 */
+  const hasRunningTurn = activeThreadId ? runningThreads.has(activeThreadId) : false;
+  /** 当前线程的底部提示（缺省准备中；后台线程的 phase 只存 map，不污染当前视图）。 */
+  const turnPhase: TurnPhase = (activeThreadId ? turnPhaseByThread[activeThreadId] : undefined) ?? "准备中";
+  const turnRunning = sendingHere || hasRunningTurn;
 
   /**
    * 子代理钻取栈（页内覆盖层）：`[]` = 未打开；栈顶为当前展示层。
@@ -269,13 +277,18 @@ export function ChatView() {
     writeBuffer(threadId, [...readBuffer(threadId), m]);
   }
 
+  /** 剥掉终态错误气泡的通道前缀（`出错：/turn 失败:`），仅留正文作同轮去重比对。 */
+  function errorBodyOf(text: string): string {
+    return text.replace(/^(turn\s*失败\s*[:：]\s*|出错\s*[:：]\s*)/, "").trim();
+  }
+
   /**
    * 聚粒不足终态提示：同一轮服务端会连发两条（`error`(willRetry=false) 与
    * `turn/completed`(failed)），文案都带欠费原文。统一成一条卡片，正文去掉
    * “出错：/turn 失败:” 前缀（`InsufficientBalanceNotice` 直接展示该文案）。
    */
   function pushInsufficientBalanceNotice(threadId: string, rawText: string) {
-    const text = rawText.replace(/^(turn\s*失败\s*[:：]\s*|出错\s*[:：]\s*)/, "").trim();
+    const text = errorBodyOf(rawText);
     const buf = readBuffer(threadId);
     let hit = -1;
     for (let i = buf.length - 1; i >= 0; i -= 1) {
@@ -293,76 +306,23 @@ export function ChatView() {
     pushToThread(threadId, { key: `b:${Date.now()}`, role: "sys", text });
   }
 
-  /** 后端 recent 拉取（单飞 + 可取消）：同线程已有请求直接复用，不并行打爆。 */
-  function fetchRecentNow(threadId: string, workspaceId: string, sinceMs?: number): Promise<void> {
-    if (!workspaceId || threadId.startsWith("mock-") || threadId.startsWith("local-")) {
-      return Promise.resolve();
-    }
-    const inflight = recentInflightRef.current.get(threadId);
-    if (inflight) return inflight;
-    const prev = recentAbortRef.current.get(threadId);
-    try {
-      prev?.abort();
-    } catch {
-      // ignore
-    }
-    const controller = new AbortController();
-    recentAbortRef.current.set(threadId, controller);
-    const task = (async () => {
-      try {
-        const res = await fetchRecentArtifacts(workspaceId, sinceMs, 50, controller.signal);
-        recentScannedAtRef.current.set(threadId, res.scannedAt);
-        const files: RecentArtifactFile[] = res.files;
-        setRecentByThread((prevMap) => {
-          const cur = prevMap[threadId] ?? [];
-          if (files.length === 0) return prevMap;
-          const byPath = new Map<string, RecentArtifactFile>();
-          for (const f of cur) byPath.set(f.path, f);
-          // 同 path 取最新 mtime：改后归最新轮。
-          for (const f of files) {
-            const prev = byPath.get(f.path);
-            if (!prev || (f.mtimeMs ?? 0) >= (prev.mtimeMs ?? 0)) byPath.set(f.path, f);
-          }
-          const merged = [...byPath.values()].sort((a, b) => (b.mtimeMs ?? 0) - (a.mtimeMs ?? 0)).slice(0, 100);
-          if (merged.length === cur.length && merged.every((f, i) => f.path === cur[i]?.path && f.mtimeMs === cur[i]?.mtimeMs)) {
-            return prevMap;
-          }
-          return { ...prevMap, [threadId]: merged };
-        });
-      } catch {
-        // 后端不可达/取消都静默：fileChange 权威路径不受影响，下次终态再补。
-      } finally {
-        recentInflightRef.current.delete(threadId);
-        if (recentAbortRef.current.get(threadId) === controller) {
-          recentAbortRef.current.delete(threadId);
-        }
+  /**
+   * 普通终态错误气泡（同轮只留第一条）：服务端同轮会连发 `error` 与
+   * `turn/completed`(failed)/`turn/failed`，正文相同只是前缀不同
+   * （`出错：…` vs `turn 失败: …`），此前两条都显示。剥前缀比正文，
+   * 往回扫到上一条用户消息为止——同轮重复不再追加，下一轮重新发送后照常提示。
+   */
+  function pushSysErrorOnce(threadId: string, m: ChatMsg) {
+    const body = errorBodyOf(m.text);
+    if (body) {
+      const buf = readBuffer(threadId);
+      for (let i = buf.length - 1; i >= 0; i -= 1) {
+        const prev = buf[i];
+        if (prev.role === "user") break;
+        if (prev.role === "sys" && errorBodyOf(prev.text) === body) return;
       }
-    })();
-    recentInflightRef.current.set(threadId, task);
-    return task;
-  }
-
-  /** 调度 recent 拉取：turn 内多次 `item/completed` 并成 1 次（1000ms debounce/线程）。 */
-  function scheduleRecentFetch(
-    threadId: string,
-    workspaceId: string,
-    sinceMs?: number,
-    immediate = false,
-  ) {
-    if (!workspaceId) return;
-    const prev = recentDebounceRef.current.get(threadId);
-    if (prev) clearTimeout(prev);
-    if (immediate) {
-      void fetchRecentNow(threadId, workspaceId, sinceMs);
-      return;
     }
-    recentDebounceRef.current.set(
-      threadId,
-      setTimeout(() => {
-        recentDebounceRef.current.delete(threadId);
-        void fetchRecentNow(threadId, workspaceId, sinceMs);
-      }, 1000),
-    );
+    pushToThread(threadId, m);
   }
 
   /** 同一 itemId 在「历史」与「实时流」里必须复用同一个气泡键。
@@ -528,16 +488,54 @@ export function ChatView() {
     clearWatchdog(threadId);
   }
 
-  function clearThreadFlight(threadId: string) {
+  function markSending(threadId: string) {
+    setSendingThreads((prev) => {
+      if (prev.has(threadId)) return prev;
+      const next = new Set(prev);
+      next.add(threadId);
+      return next;
+    });
+  }
+
+  function unmarkSending(threadId: string) {
+    setSendingThreads((prev) => {
+      if (!prev.has(threadId)) return prev;
+      const next = new Set(prev);
+      next.delete(threadId);
+      return next;
+    });
+  }
+
+  function markRunning(threadId: string) {
+    busyRef.current.add(threadId);
+    setRunningThreads((prev) => {
+      if (prev.has(threadId)) return prev;
+      const next = new Set(prev);
+      next.add(threadId);
+      return next;
+    });
+  }
+
+  function unmarkRunning(threadId: string) {
     busyRef.current.delete(threadId);
+    setRunningThreads((prev) => {
+      if (!prev.has(threadId)) return prev;
+      const next = new Set(prev);
+      next.delete(threadId);
+      return next;
+    });
+  }
+
+  function setThreadPhase(threadId: string, phase: TurnPhase) {
+    setTurnPhaseByThread((prev) => (prev[threadId] === phase ? prev : { ...prev, [threadId]: phase }));
+  }
+
+  function clearThreadFlight(threadId: string) {
+    unmarkRunning(threadId);
+    unmarkSending(threadId);
     turnRefByThread.current.set(threadId, null);
     clearWatchdog(threadId);
     dismissTransientNotices(threadId);
-    if (activeRef.current === threadId) {
-      setSending(false);
-      setSendingThreadId(null);
-      setHasRunningTurn(false);
-    }
   }
 
   /**
@@ -546,12 +544,13 @@ export function ChatView() {
    * 是否够长、是否已有名字都由服务端判定（它读 `thread/read`），这里只做「每线程只发一次」，
    * 避免每轮 turn 完成都打一次接口。失败无感知，标题回落首问原文。
    */
-  function maybeRequestThreadTitle(threadId: string) {
+  function maybeRequestThreadTitle(threadId: string, turnId?: string | null) {
     if (titleRequestedRef.current.has(threadId)) return;
     const t = useWebStore.getState().threads.find((x) => x.id === threadId);
     if (!t || t.name) return;
     titleRequestedRef.current.add(threadId);
-    void requestThreadTitle(threadId);
+    // turnId 透传给服务端做 gildata 追踪头对齐（x-question-id/X-Root-Question-Id）。
+    void requestThreadTitle(threadId, undefined, turnId ?? undefined);
   }
 
   /**
@@ -628,6 +627,10 @@ export function ChatView() {
    */
   function openChildThread(threadId: string, title: string) {
     if (!threadId) return;
+    // 兜底：钻取目标是主会话本身（子→主的 send_message 卡）时禁止入栈，
+    // 否则覆盖层面包屑会把主会话当子层级嵌套一层。按钮层已按 rootThreadId 隐藏，
+    // 这里防任何其它入口绕进来。
+    if (threadId === activeRef.current) return;
     const existing = overlayRef.current.findIndex((e) => e.threadId === threadId);
     if (existing >= 0) {
       setOverlay((prev) => prev.slice(0, existing + 1));
@@ -707,17 +710,11 @@ export function ChatView() {
         }
         if (startedId) turnRefByThread.current.set(threadId, startedId);
         if (startedId) {
-          // 实时窗口起点：服务端无时间时用本地时钟兜底，用于 recent 分桶。
           const nowMs = Date.now();
           turnStartAtRef.current.set(`${threadId}:${startedId}`, nowMs);
-          setTurnWindowsByThread((prev) => {
-            const perThread = prev[threadId] ?? {};
-            const cur = perThread[startedId];
-            if (cur && cur.startedAtMs != null) return prev;
-            return { ...prev, [threadId]: { ...perThread, [startedId]: { startedAtMs: nowMs, completedAtMs: cur?.completedAtMs ?? null } } };
-          });
         }
-        busyRef.current.add(threadId);
+        markRunning(threadId);
+        setThreadPhase(threadId, "准备中");
         dismissTransientNotices(threadId);
         armWatchdog(threadId);
         // 子代理：覆盖层正看着这一层时同步「运行中」标记（连带看后仍能刷新）。
@@ -727,8 +724,6 @@ export function ChatView() {
             : prev,
         );
         if (isActive) {
-          setHasRunningTurn(true);
-          setTurnPhase("准备中");
           setErr(null);
         }
         return;
@@ -749,12 +744,12 @@ export function ChatView() {
         }
         dismissTransientNotices(threadId);
         armWatchdog(threadId);
+        // 真实状态：reasoning→思考中，agentMessage→回复中，其余工具类 delta→调用工具中（按线程记，当前视图自动派生）。
+        if (role === "thinking") setThreadPhase(threadId, "思考中");
+        else if (role === "agent") setThreadPhase(threadId, "回复中");
+        else setThreadPhase(threadId, "调用工具中");
         if (isActive) {
           setErr(null);
-          // 真实状态：reasoning→思考中，agentMessage→回复中，其余工具类 delta→调用工具中。
-          if (role === "thinking") setTurnPhase("思考中");
-          else if (role === "agent") setTurnPhase("回复中");
-          else setTurnPhase("调用工具中");
         }
         return;
       }
@@ -770,12 +765,14 @@ export function ChatView() {
         }
         dismissTransientNotices(threadId);
         armWatchdog(threadId);
+        {
+          const t = typeof item.type === "string" ? item.type : "";
+          if (t === "reasoning") setThreadPhase(threadId, "思考中");
+          else if (t === "agentMessage") setThreadPhase(threadId, "回复中");
+          else if (t && t !== "userMessage") setThreadPhase(threadId, "调用工具中");
+        }
         if (isActive) {
           setErr(null);
-          const t = typeof item.type === "string" ? item.type : "";
-          if (t === "reasoning") setTurnPhase("思考中");
-          else if (t === "agentMessage") setTurnPhase("回复中");
-          else if (t && t !== "userMessage") setTurnPhase("调用工具中");
         }
         return;
       }
@@ -796,7 +793,7 @@ export function ChatView() {
             if (isInsufficientBalanceText(failedText)) {
               pushInsufficientBalanceNotice(threadId, failedText);
             } else {
-              pushToThread(threadId, { key: `f:${Date.now()}`, role: "sys", text: `turn 失败: ${failedText}` });
+              pushSysErrorOnce(threadId, { key: `f:${Date.now()}`, role: "sys", text: `turn 失败: ${failedText}` });
             }
           }
           if (isActive) setErr(null);
@@ -810,18 +807,6 @@ export function ChatView() {
         const settled = readBuffer(threadId).map((m) => (m.streaming ? { ...m, streaming: false } : m));
         writeBuffer(threadId, settled);
         readReceipt.observeTurnCompletion(threadId, doneTurnId, status, c.connectionGeneration);
-        // 落定本轮窗口终点，后续 recent 按 mtime 分桶到该轮。
-        if (doneTurnId) {
-          const nowMs = Date.now();
-          setTurnWindowsByThread((prev) => {
-            const perThread = prev[threadId] ?? {};
-            const cur = perThread[doneTurnId];
-            return {
-              ...prev,
-              [threadId]: { ...perThread, [doneTurnId]: { startedAtMs: cur?.startedAtMs ?? turnStartAtRef.current.get(`${threadId}:${doneTurnId}`) ?? null, completedAtMs: nowMs } },
-            };
-          });
-        }
         clearThreadFlight(threadId);
         // 子代理：跑完清「运行中」标记（子线程不在 store.threads，下面主会话专属副作用一律跳过）。
         setOverlay((prev) =>
@@ -831,19 +816,7 @@ export function ChatView() {
         );
         if (!isListedThread(threadId)) return;
         // 首轮完成 → 尝试生成 AI 标题（服务端自判阈值/是否已有名字，此处每线程仅发一次）。
-        maybeRequestThreadTitle(threadId);
-        // 增量口径用本轮 startedAt-5s，保证改后文件落到本轮；历史轮不重扫。
-        try {
-          const st = useWebStore.getState();
-          const curWs = st.workspaces.find((w) => w.id === st.currentWorkspaceId);
-          if (curWs && doneTurnId) {
-            // 回调注册时闭包 state 会 stale，直接读 ref（turn/started 已登记）。
-            const startMs = turnStartAtRef.current.get(`${threadId}:${doneTurnId}`) ?? null;
-            scheduleRecentFetch(threadId, curWs.id, startMs != null ? startMs - 5000 : undefined);
-          }
-        } catch {
-          // ignore
-        }
+        maybeRequestThreadTitle(threadId, doneTurnId);
         return;
       }
       if (n.method === "turn/failed") {
@@ -861,7 +834,7 @@ export function ChatView() {
         if (insufficient || isInsufficientBalanceText(detailed)) {
           pushInsufficientBalanceNotice(threadId, insufficient ? described : detailed);
         } else {
-          pushToThread(threadId, { key: `f:${Date.now()}`, role: "sys", text: `turn 失败: ${detailed}` });
+          pushSysErrorOnce(threadId, { key: `f:${Date.now()}`, role: "sys", text: `turn 失败: ${detailed}` });
         }
         clearThreadFlight(threadId);
         return;
@@ -886,7 +859,7 @@ export function ChatView() {
           if (isInsufficientBalanceText(text)) {
             pushInsufficientBalanceNotice(threadId, text);
           } else {
-            pushToThread(threadId, {
+            pushSysErrorOnce(threadId, {
               key: `e:${Date.now()}`,
               role: "sys",
               text: `出错：${text}`,
@@ -1075,8 +1048,11 @@ export function ChatView() {
       setMsgs([]);
     }
     setErr(null);
-    setHasRunningTurn(busyRef.current.has(threadId));
-    if (busyRef.current.has(threadId)) setTurnPhase("准备中");
+    // 切线程只恢复该线程自己的状态：运行中线程缺 phase 时默认准备中，已有后台推进的 phase（如回复中）不再重置。
+    if (busyRef.current.has(threadId)) {
+      markRunning(threadId);
+      setTurnPhaseByThread((prev) => (prev[threadId] ? prev : { ...prev, [threadId]: "准备中" }));
+    }
     const pending: { item: Record<string, unknown>; turnId: string | null }[] = [];
     hydratingRepliesRef.current.set(threadId, pending);
     // 先订阅，再读历史。重开一轮进行中的对话时，用历史用户项识别自动化来源。
@@ -1085,24 +1061,6 @@ export function ChatView() {
       if (cancelled) return;
       const { turns, live } = await readThreadHistory(threadId);
       if (cancelled) return;
-      // 历史 turn 时间窗落定（秒→毫秒，缺失为 null），供 recent 按 mtime 分桶到轮。
-      try {
-        const windows: Record<string, { startedAtMs: number | null; completedAtMs: number | null }> = {};
-        for (const t of turns) {
-          const raw = t as unknown as Record<string, unknown>;
-          const startedRaw = field<number>(raw, "startedAt", "started_at");
-          const completedRaw = field<number>(raw, "completedAt", "completed_at");
-          const toMs = (v: unknown): number | null => {
-            if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return null;
-            // 秒级（10 位）转毫秒，毫秒级原样。
-            return v < 1e12 ? Math.floor(v * 1000) : Math.floor(v);
-          };
-          windows[t.id] = { startedAtMs: toMs(startedRaw), completedAtMs: toMs(completedRaw) };
-        }
-        setTurnWindowsByThread((prev) => ({ ...prev, [threadId]: { ...(prev[threadId] ?? {}), ...windows } }));
-      } catch {
-        // ignore
-      }
       const loaded = turns.flatMap(renderHistoryTurn);
       // 合并口径（去重三件套，见 02-web-map「关键行为」）：
       // ① 同一 itemId：历史与实时流是同一件东西 → 落回同一条气泡（历史键优先，正文取更完整的一份）；
@@ -1162,10 +1120,10 @@ export function ChatView() {
       }
       for (const [itemId, key] of keyByItem) perThread.set(itemId, key);
       if (turns.some((t) => t.status === "inProgress")) {
-        busyRef.current.add(threadId);
+        markRunning(threadId);
       } else {
         // 终态自愈：历史已无 inProgress，旧瞬态提示（超时/进行中/重试）不得残留。
-        // 有 live 在途（busy）时保留当前轮的重试态，只清超时与进行中。
+        // 有 live 在途（busy）时保留当前轮的重试态，只清超时与进行中；无在途则连 running/sending 一起收敛，避免“都没有作业也显示”。
         const liveBusy = busyRef.current.has(threadId);
         const timeoutKey = `timeout:${threadId}`;
         const runningKey = `r:${threadId}`;
@@ -1186,6 +1144,11 @@ export function ChatView() {
             clearTimeout(staleWd);
             watchdogRef.current.delete(threadId);
           }
+          // 历史已终态且无在途：收敛残留的 running/sending，避免“都没有作业也显示”。
+          if (!liveBusy) {
+            unmarkRunning(threadId);
+            unmarkSending(threadId);
+          }
         }
       }
       if (cancelled) return;
@@ -1193,22 +1156,15 @@ export function ChatView() {
       buffersRef.current.set(threadId, mergedAll);
       if (stillActive) {
         setMsgs([...mergedAll]);
-        setHasRunningTurn(busyRef.current.has(threadId));
-        if (busyRef.current.has(threadId)) setTurnPhase("准备中");
+        // 历史自愈后的 running 镜像：有在途才保留，无在途上面已 unmark，这里只补 phase 缺省。
+        if (busyRef.current.has(threadId)) {
+          markRunning(threadId);
+          setTurnPhaseByThread((prev) => (prev[threadId] ? prev : { ...prev, [threadId]: "准备中" }));
+        }
         if (live) readReceipt.observeHistory(threadId, turns, receipt, startedAt);
       }
       hydratingRepliesRef.current.delete(threadId);
       for (const { item, turnId } of pending) finalizeItem(threadId, item, turnId);
-      // 产物兜底打开触发：先显 `recentByThread` 缓存（`setMsgs` 不挡），后台只补 1 次。
-      try {
-        const st = useWebStore.getState();
-        const curWs = st.workspaces.find((w) => w.id === st.currentWorkspaceId);
-        if (curWs && !recentInflightRef.current.has(threadId)) {
-          scheduleRecentFetch(threadId, curWs.id, undefined, true);
-        }
-      } catch {
-        // ignore
-      }
     });
     return () => {
       cancelled = true;
@@ -1222,18 +1178,14 @@ export function ChatView() {
     if (!text || !activeThreadId || sendingHere) return;
     const threadId = activeThreadId;
     const finishSend = useWebStore.getState().beginThreadSend(threadId);
-    setSending(true);
-    setSendingThreadId(threadId);
+    markSending(threadId);
     setErr(null);
     lastUserTextRef.current.set(threadId, text);
     turnRefByThread.current.set(threadId, null);
     // 本地回显保留原始标签，气泡按元数据渲染 skill chip 块；发送仍走原始 text。
     pushToThread(threadId, { key: `u:${Date.now()}`, role: "user", text, atMs: Date.now() });
-    busyRef.current.add(threadId);
-    if (activeRef.current === threadId) {
-      setHasRunningTurn(true);
-      setTurnPhase("准备中");
-    }
+    markRunning(threadId);
+    setThreadPhase(threadId, "准备中");
     // Safety net: model backends can stall; surface it but keep 停止 available.
     // The global subscription stays so a late reply still renders.
     // Sliding window: any server progress re-arms; stale notice is dismissed.
@@ -1253,14 +1205,13 @@ export function ChatView() {
       if (lastUserTextRef.current.get(threadId) === text) lastUserTextRef.current.delete(threadId);
       clearWatchdog(threadId);
       dismissTransientNotices(threadId);
-      busyRef.current.delete(threadId);
-      setErr(e instanceof Error ? e.message : String(e));
-      pushToThread(threadId, { key: `e:${Date.now()}`, role: "sys", text: "未连接 app-server，已按 mock 发送（无真实回复）." });
+      unmarkRunning(threadId);
+      unmarkSending(threadId);
+      // 后台线程发送失败不污染当前视图的 err；只有当前线程才提示。
       if (activeRef.current === threadId) {
-        setSending(false);
-        setSendingThreadId(null);
-        setHasRunningTurn(false);
+        setErr(e instanceof Error ? e.message : String(e));
       }
+      pushToThread(threadId, { key: `e:${Date.now()}`, role: "sys", text: "未连接 app-server，已按 mock 发送（无真实回复）." });
     }
   }
 
@@ -1279,9 +1230,8 @@ export function ChatView() {
         dismissTransientNotices(threadId);
         clearWatchdog(threadId);
         if (!busyRef.current.has(threadId)) {
-          setSending(false);
-          setSendingThreadId(null);
-          setHasRunningTurn(false);
+          unmarkSending(threadId);
+          unmarkRunning(threadId);
         }
         return;
       }
@@ -1294,17 +1244,14 @@ export function ChatView() {
       // Don't force-clear here: the server's turn/completed|idle will clear
       // via the global handler. Only clear the local send spinner; keep the
       // running indicator until the server confirms.
-      if (activeRef.current === threadId) {
-        setSending(false);
-        setSendingThreadId(null);
-      }
+      unmarkSending(threadId);
     }
   }
 
   // Hooks 必须全部在 early return 之前：`rounds/roundPanels` 曾落在 `if (!ws)/if (!activeThreadId)`
   // 之后，空工作区→有工作区时凭空多出 2 个 Hook 直接白屏（Rules of Hooks）。
-  // 终态门控：turn 运行中仅保留复制，TTS 隐藏；每轮最后一个agent才显示按钮
-  const turnRunning = sendingHere || hasRunningTurn;
+  // 分享模式轮次（打开分享模式才配对，避免每轮消息都重算）。
+  // 终态门控：turn 运行中仅保留复制，TTS 隐藏；每轮最后一个agent才显示按钮（turnRunning 已按当前线程派生，见顶部）。
   const firstInput = msgs.find((message) => message.role === "user" || message.cronRun);
   // 任务也能绑定已有的人工会话，只有专用任务会话才改写首屏展示。
   const isCronConversation = activeThread?.threadSource === "cron" || !!firstInput?.cronRun;
@@ -1312,57 +1259,120 @@ export function ChatView() {
     ? msgs.find((message) => message.cronRun?.question)?.cronRun?.question
     : undefined;
   const rounds = useMemo(() => groupChatRounds(msgs, isCronConversation), [msgs, isCronConversation]);
+  // 分享选中态直接挂在展示轮次下标上（与 roundPanels 同一下标，原项目 share-round--selected 同位）。
 
-  // 每轮 recent 按 turn 时间窗过滤 + 跨轮同 path 只留最新轮。
-  const roundPanels = useMemo(() => {
-    const threadId = activeThreadId;
-    const fullRecent = (threadId ? recentByThread[threadId] : undefined) ?? [];
-    const windows = (threadId ? turnWindowsByThread[threadId] : undefined) ?? {};
-    const hasAnyWindow = Object.values(windows).some((w) => w.startedAtMs != null || w.completedAtMs != null);
-    // 每轮候选 recent（未去重）。
-    const perRoundRecent: SessionFile[][] = rounds.map((r) => {
-      if (fullRecent.length === 0) return [];
-      // 无 turn 归属（如纯本地乐观）不猜：不挂 recent。
-      if (r.turnIds.length === 0) return [];
-      // 历史缺时间窗时无法分桶：只让最后一轮兜底，避免每轮重复。
-      if (!hasAnyWindow) {
-        const isLast = r === rounds[rounds.length - 1];
-        if (!isLast) return [];
-        return fullRecent.map((f) => ({ path: f.path, kind: "recent" as const }));
+  /** 关闭结果图并释放对象 URL（防长图 Blob 常驻内存）。 */
+  function closeShareImage() {
+    if (shareObjectUrlRef.current) {
+      URL.revokeObjectURL(shareObjectUrlRef.current);
+      shareObjectUrlRef.current = null;
+    }
+    setShareImageUrl(null);
+    setShareImageBlob(null);
+  }
+
+  /** 进分享模式：先探活，不支持的系统直接提示，不建 job。传 index 则预选该轮（对标源点气泡分享按钮）。 */
+  async function enterShareMode(presetIndex?: number) {
+    if (turnRunning || shareMode) return;
+    setErr(null);
+    try {
+      const cap = await fetchShareCapability();
+      if (!cap.supported) {
+        setErr(cap.reason || "当前系统不支持对话分享截图");
+        return;
       }
-      let minStart: number | null = null;
-      let maxEnd: number | null = null;
-      let hasRunning = false;
-      for (const tid of r.turnIds) {
-        const w = windows[tid];
-        if (!w) continue;
-        if (w.startedAtMs != null) minStart = minStart == null ? w.startedAtMs : Math.min(minStart, w.startedAtMs);
-        if (w.completedAtMs != null) maxEnd = maxEnd == null ? w.completedAtMs : Math.max(maxEnd, w.completedAtMs);
-        else hasRunning = true;
-      }
-      // 该轮 turn 全无窗口记录（如刚发送 turn/started 尚未落定）：不猜，等终态再补。
-      if (minStart == null && maxEnd == null && !hasRunning) return [];
-      const upper = hasRunning ? Number.POSITIVE_INFINITY : (maxEnd ?? Number.POSITIVE_INFINITY);
-      const lower = minStart != null ? minStart - 5000 : Number.NEGATIVE_INFINITY;
-      const out: SessionFile[] = [];
-      for (const f of fullRecent) {
-        const mt = f.mtimeMs ?? 0;
-        if (mt < lower) continue;
-        if (mt > upper + 5000) continue;
-        out.push({ path: f.path, kind: "recent" });
-      }
-      return out;
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+      return;
+    }
+    const total = rounds.length;
+    setShareSelected(new Set(total > 0 ? [presetIndex ?? total - 1] : []));
+    closeShareImage();
+    setShareMode(true);
+  }
+
+  function exitShareMode() {
+    setShareMode(false);
+    setShareSelected(new Set());
+  }
+
+  // 切换对话时退出分享状态：清模式/选中/结果图（防旧图残留串到新对话）。
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    setShareMode(false);
+    setShareSelected(new Set());
+    if (shareObjectUrlRef.current) {
+      URL.revokeObjectURL(shareObjectUrlRef.current);
+      shareObjectUrlRef.current = null;
+    }
+    setShareImageUrl(null);
+    setShareImageBlob(null);
+  }, [activeThreadId]);
+
+  function toggleShareRound(index: number) {
+    setShareSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
     });
-    // 每轮全量路径（含 fileChange 权威 + recent），用于跨轮去重。
+  }
+
+  function toggleShareAll() {
+    const total = rounds.length;
+    const all = Array.from({ length: total }, (_, i) => i);
+    setShareSelected((prev) => (prev.size === all.length && all.length > 0 ? new Set() : new Set(all)));
+  }
+
+  /** 生成分享长图：选中展示轮次 → 取最终结论 user+agent → 建 job → 轮询 → 取 PNG。 */
+  async function generateShare() {
+    const picked = rounds
+      .map((r, idx) => ({ r, idx }))
+      .filter(({ idx }) => shareSelected.has(idx))
+      .map(({ r }) => msgsToShareInput(r.msgs))
+      .filter((input) => input.userText || input.assistantText);
+    if (picked.length === 0 || shareGenerating) return;
+    setShareGenerating(true);
+    setErr(null);
+    try {
+      const { blob } = await generateSharePng({
+        assistantName: "小Q",
+        dateTimestamp: Date.now(),
+        rounds: picked.map(({ userText, assistantText, userImages, assistantImages }) => ({
+          userText,
+          assistantText,
+          userImages,
+          assistantImages,
+        })),
+      });
+      closeShareImage();
+      const url = URL.createObjectURL(blob);
+      shareObjectUrlRef.current = url;
+      setShareImageBlob(blob);
+      setShareFileName(`share-${(activeThreadId ?? "chat").slice(0, 8)}-${Date.now()}.png`);
+      setShareImageUrl(url);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setShareGenerating(false);
+    }
+  }
+
+  function downloadShare() {
+    if (!shareImageUrl) return;
+    const a = document.createElement("a");
+    a.href = shareImageUrl;
+    a.download = shareFileName || "share.png";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  // Product cards come only from report_artifacts: per-round collect + latest-round-wins dedup.
+  const roundPanels = useMemo(() => {
     const allowsArtifacts = rounds.map(({ run, monitorResult }) => run?.kind !== "monitor" || monitorResult === "hit");
     const perRoundPaths: Set<string>[] = rounds.map((r, i) => {
-      if (!allowsArtifacts[i]) return new Set<string>();
-      try {
-        const merged = mergeRecentArtifacts(collectSessionArtifacts(r.msgs, ws?.cwd), perRoundRecent[i], ws?.cwd);
-        return new Set([...merged.images, ...merged.files].map((f) => f.path));
-      } catch {
-        return new Set<string>();
-      }
+      return allowsArtifacts[i] ? collectSessionArtifacts(r.msgs, ws?.cwd) : new Set<string>();
     });
     // 运行中轮不参与“最新轮抢占”：它的 path 不应把老轮已展示的卡片顶掉；
     // 老轮常显，运行轮隐藏，终态后运行轮变普通轮自动出现（统一最后一步一起拿）。
@@ -1374,13 +1384,23 @@ export function ChatView() {
       for (const p of set) latestIdxByPath.set(p, idx);
     });
     return rounds.map((r, idx) => {
-      const latestExcluded: string[] = [];
-      for (const p of perRoundPaths[idx]) {
-        if ((latestIdxByPath.get(p) ?? idx) > idx) latestExcluded.push(p);
-      }
-      return { round: r, recent: perRoundRecent[idx], exclude: latestExcluded, isRunning: isRunningRound(idx), showArtifacts: allowsArtifacts[idx] };
+      const paths = [...perRoundPaths[idx]].filter((p) => latestIdxByPath.get(p) === idx);
+      return { round: r, paths, isRunning: isRunningRound(idx) };
     });
-  }, [rounds, recentByThread, turnWindowsByThread, activeThreadId, ws?.cwd, turnRunning]);
+  }, [rounds, ws?.cwd, turnRunning]);
+
+  const scope = useMemo(() => ws && activeThreadId
+    ? { workspace: ws.id, thread: activeThreadId } : null, [ws?.id, activeThreadId]);
+  const files = useMemo(() => roundPanels.flatMap((r) => r.paths), [roundPanels]);
+  useEffect(() => {
+    if (scope) syncFiles(scope, files);
+  }, [scope, files]);
+  useEffect(() => () => {
+    if (scope) void leave(scope);
+  }, [scope]);
+  const previewArtifact = (path: string) => {
+    if (scope) void show(scope, files, path);
+  };
 
   if (!ws) {
     return <ChatPlaceholder text="请先在左侧新建或选择工作区，再开始对话。" />;
@@ -1468,17 +1488,42 @@ export function ChatView() {
                 </p>
               </section>
             )}
-            {roundPanels.map((rp) => {
+            {roundPanels.map((rp, roundIdx) => {
               const latestMiss = isCronConversation && rp.round.monitorResult === "miss";
               const roundKey = latestMiss ? `monitor-miss:${activeThreadId}` : rp.round.msgs[0].key;
+              const isSelectedRound = shareMode && shareSelected.has(roundIdx);
+              // 分享只取最终结论：本轮最后一条 user + 最后一条 agent，其余中间对话不框选不进图。
+              let lastUserMsg: (typeof rp.round.msgs)[number] | undefined;
+              for (let i = rp.round.msgs.length - 1; i >= 0; i -= 1) {
+                if (rp.round.msgs[i].role === "user") {
+                  lastUserMsg = rp.round.msgs[i];
+                  break;
+                }
+              }
               return (
-                <div key={roundKey} className="chat-round">
+                <div
+                  key={roundKey}
+                  className={`chat-round${shareMode ? " share-round" : ""}`}
+                >
+                  {shareMode && (
+                    <label className="share-checkbox" title="选择该轮进入分享图">
+                      <input
+                        type="checkbox"
+                        checked={isSelectedRound}
+                        onChange={() => toggleShareRound(roundIdx)}
+                        aria-label={`选择第 ${roundIdx + 1} 轮`}
+                      />
+                    </label>
+                  )}
                   {rp.round.msgs.map((m) => {
                     const isLastAgent = m === rp.round.lastAgent;
+                    const isLastUser = lastUserMsg !== undefined && m === lastUserMsg;
+                    // 最终结论才框选：最后一条发送对话 + 最后一条回复对话。
+                    const isShareFinal = isLastUser || isLastAgent;
                     const taskRunMarker = isCronConversation ? m.cronRun : undefined;
                     // 时间只在结果页脚显示，尚无结果时保留运行来源。
                     if (taskRunMarker && rp.round.lastAgent && !rp.isRunning) return null;
-                    return (
+                    const bubble = (
                       <MsgBubble
                         key={latestMiss && isLastAgent ? "monitor-result" : m.key}
                         m={taskRunMarker ? { ...m, cronRun: { ...taskRunMarker, startedAtMs: undefined } } : m}
@@ -1486,26 +1531,32 @@ export function ChatView() {
                         runAtMs={isCronConversation && isLastAgent ? rp.round.run?.startedAtMs : undefined}
                         hideAll={m.role === "agent" && !isLastAgent}
                         onOpenChild={openChildThread}
+                        rootThreadId={activeThreadId}
+                        onShare={
+                          !shareMode && isLastAgent && !rp.isRunning && !turnRunning
+                            ? () => void enterShareMode(roundIdx)
+                            : undefined
+                        }
                         footerExtra={
-                          rp.showArtifacts && isLastAgent && !rp.isRunning ? (
-                            <SessionFilesPanel
-                              msgs={rp.round.msgs}
-                              cwd={ws.cwd}
-                              recentFiles={rp.recent}
-                              excludePaths={rp.exclude}
-                            />
+                          rp.paths.length > 0 && isLastAgent ? (
+                            <SessionFilesPanel paths={rp.paths} onPreview={previewArtifact} />
                           ) : undefined
                         }
                       />
                     );
+                    // 非最终结论的中间对话不包框选容器，直接渲染防误框。
+                    if (!isShareFinal) return bubble;
+                    return (
+                      <div
+                        key={latestMiss && isLastAgent ? `share-${m.key}` : `share-wrap-${m.key}`}
+                        className={`share-final${isSelectedRound ? " share-final--selected" : ""}`}
+                      >
+                        {bubble}
+                      </div>
+                    );
                   })}
-                  {rp.showArtifacts && !rp.isRunning && !rp.round.lastAgent && (
-                    <SessionFilesPanel
-                      msgs={rp.round.msgs}
-                      cwd={ws.cwd}
-                      recentFiles={rp.recent}
-                      excludePaths={rp.exclude}
-                    />
+                  {rp.paths.length > 0 && !rp.round.lastAgent && (
+                    <SessionFilesPanel paths={rp.paths} onPreview={previewArtifact} />
                   )}
                 </div>
               );
@@ -1525,6 +1576,19 @@ export function ChatView() {
           {/* 右侧对话定位：用户提问目录（≥2 条才显，点击 instant 跳转，滚动中线高亮）。 */}
           <QueryIndex queries={queryQueries} activeKey={queryActiveKey} onJump={scrollToQuery} />
         </div>
+
+        {/* 分享底栏：分享模式才显，盖住输入区防 turn 中途插入打乱轮次。 */}
+        {shareMode && (
+          <ShareBar
+            total={roundPanels.length}
+            selected={shareSelected}
+            generating={shareGenerating}
+            onToggle={toggleShareRound}
+            onToggleAll={toggleShareAll}
+            onGenerate={() => void generateShare()}
+            onCancel={exitShareMode}
+          />
+        )}
 
         <div className="chat-page__dock">
           <div className="chat-page__dock-inner">
@@ -1569,6 +1633,17 @@ export function ChatView() {
             onClose={closeOverlay}
             onRetry={(id) => void loadOverlayHistory(id)}
             onOpenChild={openChildThread}
+            rootThreadId={activeThreadId}
+          />
+        )}
+        {/* 分享结果弹窗：公用 Modal + 复制图片/下载 PNG，关闭即释放。 */}
+        {shareImageUrl && (
+          <ShareResultModal
+            dataUrl={shareImageUrl}
+            fileName={shareFileName}
+            blob={shareImageBlob}
+            onDownload={downloadShare}
+            onClose={closeShareImage}
           />
         )}
       </div>

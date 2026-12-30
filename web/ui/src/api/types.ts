@@ -28,6 +28,12 @@ export interface ThreadItem {
   name?: string | null;
   cwd: string;
   updated_at: number;
+  /**
+   * Last task activity time (ms): advances on turn start/complete only,
+   * never on `thread/resume`. This is the list display/sort time.
+   * Falls back to `updated_at` when the server omits `recencyAt`.
+   */
+  recency_at: number;
   runtimeStatus?: ConversationRuntimeStatus;
   /** Monotonic time when the list request for this runtime snapshot started. */
   runtimeObservedAt?: number;
@@ -39,6 +45,11 @@ export interface ThreadItem {
   threadSource?: string | null;
   /** Optimistic local entry not yet returned by the server list. */
   pending?: boolean;
+}
+
+/** List display/sort time: recency (last task activity), never resume time. */
+export function threadRecencyAt(t: Pick<ThreadItem, "recency_at" | "updated_at">): number {
+  return t.recency_at ?? t.updated_at;
 }
 
 export interface ModelItem {

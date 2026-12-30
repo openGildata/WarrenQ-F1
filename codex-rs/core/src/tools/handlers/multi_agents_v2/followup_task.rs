@@ -36,6 +36,7 @@ impl Handler {
         invocation: ToolInvocation,
         analytics: &mut ToolCallAnalytics,
     ) -> Result<Box<dyn crate::tools::context::ToolOutput>, FunctionCallError> {
+        reject_leaf_management_call(&invocation.turn, "followup_task")?;
         let arguments = function_arguments(invocation.payload.clone())?;
         let args: FollowupTaskArgs = parse_arguments(&arguments)?;
         handle_message_string_tool(

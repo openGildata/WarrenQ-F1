@@ -1,12 +1,28 @@
 import json
 import sys
 
-from PIL import Image, ImageDraw
+Image = None
+ImageDraw = None
+
+
+def _import_pillow():
+    global Image, ImageDraw
+    if Image is None:
+        try:
+            from PIL import Image as _Image, ImageDraw as _ImageDraw
+        except ImportError as exc:
+            raise SystemExit(
+                "Pillow is required but not installed. Install it with: "
+                "python -m pip install Pillow"
+            ) from exc
+        Image, ImageDraw = _Image, _ImageDraw
+    return Image, ImageDraw
 
 
 
 
 def create_validation_image(page_number, fields_json_path, input_path, output_path):
+    _import_pillow()
     with open(fields_json_path, 'r') as f:
         data = json.load(f)
 
@@ -27,6 +43,9 @@ def create_validation_image(page_number, fields_json_path, input_path, output_pa
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] in ("-h", "--help"):
+        print("Usage: create_validation_image.py [page number] [fields.json file] [input image path] [output image path]")
+        sys.exit(0)
     if len(sys.argv) != 5:
         print("Usage: create_validation_image.py [page number] [fields.json file] [input image path] [output image path]")
         sys.exit(1)

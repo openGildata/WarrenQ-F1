@@ -5,9 +5,14 @@ import { getFileIconSvg } from "../../../features/composer/fileIcons";
 import { ApiError } from "../../../shared/lib/io";
 import "./cron-run-files.css";
 
-export function CronRunFiles({ run }: { run: CronRunWithArtifacts }) {
+export function CronRunFiles({ run, limit, onRevealError }: {
+  run: CronRunWithArtifacts;
+  limit?: number;
+  onRevealError?: (message: string) => void;
+}) {
   const [opening, setOpening] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
+  const files = limit == null ? run.artifacts : run.artifacts.slice(0, limit);
 
   async function reveal(artifactId: string) {
     if (opening) return;
@@ -20,7 +25,8 @@ export function CronRunFiles({ run }: { run: CronRunWithArtifacts }) {
       const message = body && typeof body === "object" && "error" in body && typeof body.error === "string"
         ? body.error
         : "打开产物文件夹失败，请重试";
-      setErrorMessage(message);
+      if (onRevealError) onRevealError(message);
+      else setErrorMessage(message);
     } finally {
       setOpening(false);
     }
@@ -29,7 +35,7 @@ export function CronRunFiles({ run }: { run: CronRunWithArtifacts }) {
   return (
     <div className="cron-run-files">
       <div className="cron-run-files__list">
-        {run.artifacts.map((file) => (
+        {files.map((file) => (
           <button
             key={file.id}
             type="button"

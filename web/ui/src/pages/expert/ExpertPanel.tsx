@@ -46,6 +46,7 @@ interface SummonDialog {
   step: "checking" | "expert" | "skills" | "failed";
   skills: { slug: string; name: string; state: SummonSkillState }[];
   message?: string;
+  initialText?: string;
 }
 
 function isSkillMatchResult(value: SkillMatchResult): boolean {
@@ -152,7 +153,7 @@ export function ExpertPanel() {
     void loadList(selectedCategoryId, q);
   }
 
-  async function goChat(expert: ExpertInfo, slug: string, id: string) {
+  async function goChat(expert: ExpertInfo, slug: string, id: string, initialText?: string) {
     void markExpertSummoned({
       id,
       slug,
@@ -168,7 +169,9 @@ export function ExpertPanel() {
     }
     const installPath = local?.installPath?.trim() || expert.installPath?.trim() || "";
     const agentsMdPath = local?.agentsMdPath?.trim() || expert.agentsMdPath?.trim() || "";
-    useWebStore.getState().setPendingExpert({
+    const st = useWebStore.getState();
+    st.setPendingSkill(null);
+    st.setPendingExpert({
       expertId: id,
       slug,
       name: expert.expertName,
@@ -176,18 +179,22 @@ export function ExpertPanel() {
       ...(installPath ? { installPath } : {}),
       ...(agentsMdPath ? { agentsMdPath } : {}),
     });
+    if (initialText?.trim()) {
+      st.setPendingHomeText({ text: initialText });
+    }
     navigate("home");
   }
 
-  function onSummon(id: string) {
+  function onSummon(id: string, options?: { initialText?: string }) {
     const expert = experts.find((item) => item.id === id) ??
       (dialog?.expert.id === id ? dialog.expert : undefined);
     if (!expert || activeSummon.current) return;
 
     const attempt = Symbol();
     activeSummon.current = attempt;
+    const initialText = options?.initialText?.trim() ? options.initialText : undefined;
     setDetailExpertId(null);
-    setDialog({ expert, step: "checking", skills: [] });
+    setDialog({ expert, step: "checking", skills: [], ...(initialText ? { initialText } : {}) });
 
     function updateDialog(update: Partial<SummonDialog>) {
       if (activeSummon.current === attempt) {
@@ -304,7 +311,7 @@ export function ExpertPanel() {
           const names = pending.slice(0, 3).map(({ skill }) => skill.skillName || skill.slug);
           throw new Error(`以下技能尚未就绪：${names.join("、")}${pending.length > 3 ? "…" : ""}`);
         }
-        if (activeSummon.current === attempt) void goChat(expert, slug, expertId);
+        if (activeSummon.current === attempt) void goChat(expert, slug, expertId, initialText);
       } catch (error) {
         updateDialog({ step: "failed", message: summonErrorMessage(error) });
       } finally {
@@ -319,29 +326,8 @@ export function ExpertPanel() {
       setDetailExpertId(null);
       return;
     }
-    const slug = expert.expertSlug?.trim() || expert.id;
-    const st = useWebStore.getState();
-    st.setPendingSkill(null);
-    // 示例提问同补目录：本地有则带，无则先按云对象跳（与立即召唤同口径）。
-    void (async () => {
-      let local = await fetchLocalExpert(slug, cwd).catch(() => null);
-      if (!local && expert.id !== slug) {
-        local = await fetchLocalExpert(expert.id, cwd).catch(() => null);
-      }
-      const installPath = local?.installPath?.trim() || expert.installPath?.trim() || "";
-      const agentsMdPath = local?.agentsMdPath?.trim() || expert.agentsMdPath?.trim() || "";
-      st.setPendingExpert({
-        expertId: expert.id,
-        slug,
-        name: expert.expertName,
-        pictureUrl: expert.expertPictureUrl,
-        ...(installPath ? { installPath } : {}),
-        ...(agentsMdPath ? { agentsMdPath } : {}),
-      });
-      st.setPendingHomeText({ text: prompt });
-      setDetailExpertId(null);
-      navigate("home");
-    })();
+    // 示例提问走召唤逻辑：先装专家/补技能，成功后回填用例文本再跳 home。
+    onSummon(expert.id, { initialText: prompt });
   }
 
   const typeMap = useMemo(() => new Map(categories.map((c) => [c.id, c.typeName])), [categories]);
@@ -538,7 +524,7 @@ export function ExpertPanel() {
                   <p className="summon-dialog__message" role="alert">{dialog.message}</p>
                   <div className="summon-dialog__actions">
                     <Button type="default" onClick={() => setDialog(null)}>关闭</Button>
-                    <Button type="primary" onClick={() => onSummon(dialog.expert.id)}>重试</Button>
+                    <Button type="primary" onClick={() => onSummon(dialog.expert.id, dialog.initialText ? { initialText: dialog.initialText } : undefined)}>重试</Button>
                   </div>
                 </>
               )}

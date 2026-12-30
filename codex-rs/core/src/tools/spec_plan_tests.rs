@@ -3083,7 +3083,7 @@ async fn multi_agent_v2_namespace_is_supported_by_bedrock_provider() {
 }
 
 #[tokio::test]
-async fn multi_agent_v2_bedrock_workers_only_delegate_when_model_supports_v2() {
+async fn multi_agent_v2_bedrock_workers_are_leaves_and_only_message_their_parent() {
     for (model, model_multi_agent_version, supports_delegation) in [
         (
             AMAZON_BEDROCK_GPT_5_6_SOL_MODEL_ID,
@@ -3114,19 +3114,34 @@ async fn multi_agent_v2_bedrock_workers_only_delegate_when_model_supports_v2() {
                 agent_path: Some(AgentPath::try_from("/root/worker").expect("valid agent path")),
                 agent_nickname: None,
                 agent_role: None,
+                agent_title: None,
             });
         })
         .await;
 
         let spawn_agent_name = ToolName::namespaced("agents", "spawn_agent").to_string();
         let followup_task_name = ToolName::namespaced("agents", "followup_task").to_string();
+        let send_message_name = ToolName::namespaced("agents", "send_message").to_string();
+        let list_agents_name = ToolName::namespaced("agents", "list_agents").to_string();
+        let wait_agent_name = ToolName::namespaced("agents", "wait_agent").to_string();
+        let interrupt_agent_name = ToolName::namespaced("agents", "interrupt_agent").to_string();
         assert_eq!(plan.can_manage_children, supports_delegation);
+        // Depth-1 workers are leaves: they get `send_message` (to the agent
+        // that spawned them) and nothing else — no spawn, no team listing,
+        // waiting, interrupting, or follow-up scheduling.
+        plan.assert_registered_lacks(&[
+            &spawn_agent_name,
+            &followup_task_name,
+            &list_agents_name,
+            &wait_agent_name,
+            &interrupt_agent_name,
+        ]);
         if supports_delegation {
             plan.assert_visible_contains(&["agents"]);
-            plan.assert_registered_contains(&[&spawn_agent_name, &followup_task_name]);
+            plan.assert_registered_contains(&[&send_message_name]);
         } else {
             plan.assert_visible_lacks(&["agents"]);
-            plan.assert_registered_lacks(&[&spawn_agent_name, &followup_task_name]);
+            plan.assert_registered_lacks(&[&send_message_name]);
         }
     }
 }

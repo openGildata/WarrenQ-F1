@@ -3044,6 +3044,10 @@ pub enum SubAgentSource {
         agent_nickname: Option<String>,
         #[serde(default, alias = "agent_type")]
         agent_role: Option<String>,
+        /// User-facing short task title supplied at spawn; absent from older records.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        agent_title: Option<String>,
     },
     MemoryConsolidation,
     Other(String),
@@ -3115,6 +3119,15 @@ impl SessionSource {
         match self {
             SessionSource::SubAgent(SubAgentSource::ThreadSpawn { agent_path, .. }) => {
                 agent_path.clone()
+            }
+            _ => None,
+        }
+    }
+
+    pub fn get_agent_title(&self) -> Option<String> {
+        match self {
+            SessionSource::SubAgent(SubAgentSource::ThreadSpawn { agent_title, .. }) => {
+                agent_title.clone()
             }
             _ => None,
         }

@@ -517,10 +517,7 @@ struct LocalSkillsResponse {
 
 /// 只允许已登记工作区；返回小表里的原始绝对路径（不 canonicalize，
 /// 避免 Windows `\\?\` 前缀和 Codex `skills/list` path 不一致）。
-async fn resolve_workspace_cwd(
-    store: &WorkspaceStore,
-    raw: &str,
-) -> Result<PathBuf, SkillError> {
+async fn resolve_workspace_cwd(store: &WorkspaceStore, raw: &str) -> Result<PathBuf, SkillError> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err(SkillError::BadRequest("cwd is required".to_string()));

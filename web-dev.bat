@@ -104,6 +104,36 @@ if not exist "codex-rs\target\debug\codex-windows-sandbox-setup.exe" (
 )
 echo   helper ok.
 
+echo ensuring bundled pwsh for app-server (sandbox prefers it over the Store alias)...
+if not exist "src-tauri\tools\powershell\pwsh.exe" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stage-bundled-pwsh.ps1
+  if errorlevel 1 (
+    echo ERROR: stage bundled pwsh failed.
+    pause
+    exit /b 1
+  )
+)
+if exist "src-tauri\tools\powershell\pwsh.exe" set "CODEX_POWERSHELL_PATH=%CD%\src-tauri\tools\powershell\pwsh.exe"
+echo   bundled pwsh ok.
+
+echo ensuring bundled python for app-server...
+if not exist "src-tauri\tools\python\python.exe" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stage-bundled-python.ps1
+  if errorlevel 1 (
+    echo ERROR: stage bundled python failed.
+    pause
+    exit /b 1
+  )
+)
+rem No real system python on PATH (store stub does not count) means point JY_PYTHON at the bundled interpreter and prepend it; SYSTEM means only append for uv reachability.
+powershell -NoProfile -Command "$c1 = Get-Command python -ErrorAction SilentlyContinue | Select-Object -First 1; $c2 = Get-Command python3 -ErrorAction SilentlyContinue | Select-Object -First 1; $srcs = @($c1.Source, $c2.Source) -ne $null; if ($srcs | Where-Object { $_ -notlike '*\Microsoft\WindowsApps\*' }) { 'SYSTEM' } else { 'BUNDLED' }" > "%TEMP%\wq-py-mode.txt"
+set "WQ_PY_MODE="
+for /f "usebackq delims=" %%I in ("%TEMP%\wq-py-mode.txt") do set "WQ_PY_MODE=%%I"
+if exist "src-tauri\tools\python\python.exe" if "%WQ_PY_MODE%"=="BUNDLED" if not defined JY_PYTHON set "JY_PYTHON=%CD%\src-tauri\tools\python\python.exe"
+if exist "src-tauri\tools\python\python.exe" if "%WQ_PY_MODE%"=="BUNDLED" set "PATH=%CD%\src-tauri\tools\python;%PATH%"
+if exist "src-tauri\tools\python\python.exe" if "%WQ_PY_MODE%"=="SYSTEM" set "PATH=%PATH%;%CD%\src-tauri\tools\python"
+echo   bundled python ok.
+
 echo [3/5] building web UI dist if missing...
 if not exist "%DIST_DIR%\index.html" (
   echo   dist missing, running pnpm --dir web/ui build...

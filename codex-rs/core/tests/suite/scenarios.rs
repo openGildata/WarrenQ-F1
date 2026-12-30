@@ -1968,7 +1968,7 @@ async fn subagent_waits_for_its_inherited_environment_configuration() -> Result<
             "<ENVIRONMENTS_INSTRUCTIONS>",
         ),
         (
-            r"(?ms)(^\d+:message/developer:\n    You are (?:`/root`, the primary agent|an agent) in a team of agents[^\n]+)\n.*?(\n^\d+:message/developer:)",
+            r"(?ms)(^\d+:message/developer:\n    (?:Act as the primary agent|You are (?:`/root`, the primary agent|an agent)) in a team of agents[^\n]+)\n.*?(\n^\d+:message/developer:)",
             "${1}\n    <STANDARD_MULTI_AGENT_INSTRUCTIONS>${2}",
         ),
         (

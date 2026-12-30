@@ -262,6 +262,7 @@ impl LocalAgentControl {
                     stored_thread
                         .agent_nickname
                         .or_else(|| stored_thread.source.get_nickname()),
+                    stored_thread.source.get_agent_title(),
                 )?;
                 metadata.agent_id = Some(thread_id);
                 reservation.commit(metadata);
@@ -763,6 +764,7 @@ impl LocalAgentControl {
                 depth,
                 agent_path,
                 agent_role,
+                agent_title,
                 ..
             })) => {
                 let (session_source, agent_metadata) = self.prepare_thread_spawn(
@@ -773,6 +775,7 @@ impl LocalAgentControl {
                     agent_path,
                     agent_role,
                     /*preferred_agent_nickname*/ None,
+                    options.agent_title.clone().or(agent_title),
                 )?;
                 (Some(session_source), agent_metadata)
             }
@@ -1388,6 +1391,7 @@ impl LocalAgentControl {
                             agent_path: None,
                             agent_nickname: None,
                             agent_role: None,
+                            agent_title: None,
                         });
                     match Box::pin(self.resume_single_agent_from_rollout(
                         config.clone(),
@@ -1465,6 +1469,7 @@ impl LocalAgentControl {
                 agent_path,
                 agent_role: _,
                 agent_nickname: _,
+                agent_title,
             }) => self.prepare_thread_spawn(
                 &mut reservation,
                 &config,
@@ -1473,6 +1478,7 @@ impl LocalAgentControl {
                 agent_path.or(resumed_agent_path),
                 resumed_agent_role,
                 resumed_agent_nickname,
+                agent_title,
             )?,
             other => (other, AgentMetadata::default()),
         };

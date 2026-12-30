@@ -30,7 +30,12 @@ export async function ensureConnected(): Promise<boolean> {
 
 function toThreadItem(t: unknown, fallbackCwd: string, runtimeObservedAt?: number, readStates?: unknown): ThreadItem {
   const id = strField(t, "id") ?? "";
-  const secs = numField(t, "updatedAt", "updated_at") ?? numField(t, "createdAt", "created_at");
+  const updatedSecs =
+    numField(t, "updatedAt", "updated_at") ?? numField(t, "createdAt", "created_at");
+  // List time is recency (last turn start/complete), not updated_at (any rollout
+  // write, incl. the settings checkpoint appended by thread/resume on open).
+  const recencySecs = numField(t, "recencyAt", "recency_at") ?? updatedSecs;
+  const nowSecs = Date.now() / 1000;
   return {
     id,
     preview: stripComposerTags(
@@ -38,7 +43,8 @@ function toThreadItem(t: unknown, fallbackCwd: string, runtimeObservedAt?: numbe
     ),
     name: strField(t, "name") ?? null,
     cwd: strField(t, "cwd") ?? fallbackCwd,
-    updated_at: (secs ?? Date.now() / 1000) * 1000,
+    updated_at: (updatedSecs ?? nowSecs) * 1000,
+    recency_at: (recencySecs ?? updatedSecs ?? nowSecs) * 1000,
     runtimeStatus: conversationRuntimeStatus(field(t, "status")),
     runtimeObservedAt,
     readState: conversationReadState(field(readStates, id)),
@@ -68,8 +74,8 @@ export async function fetchThreads(cwd: string): Promise<{ items: ThreadItem[]; 
   return {
     live: false,
     items: [
-      { id: "mock-1", preview: `mock: ${cwd} 的对话 1`, cwd, updated_at: Date.now() },
-      { id: "mock-2", preview: `mock: ${cwd} 的对话 2`, cwd, updated_at: Date.now() - 3600_000 },
+      { id: "mock-1", preview: `mock: ${cwd} 的对话 1`, cwd, updated_at: Date.now(), recency_at: Date.now() },
+      { id: "mock-2", preview: `mock: ${cwd} 的对话 2`, cwd, updated_at: Date.now() - 3600_000, recency_at: Date.now() - 3600_000 },
     ],
   };
 }
@@ -151,6 +157,7 @@ export async function startThread(
           cwd: t.cwd,
           model: t.model ?? merged.model ?? null,
           updated_at: t.updated_at,
+          recency_at: t.recency_at,
         },
       };
     } catch {
@@ -407,14 +414,22 @@ export async function deleteThread(threadId: string): Promise<void> {
  * `thread/name/updated` 通知或下次 `thread/list` 刷新，本函数不返回标题。
  *
  * `text` 省略时服务端自己从 `thread/read` 的 `preview` 取首问原文，前端不必传。
+ * `turnId`（触发轮 id）仅供服务端 gildata 追踪头与主对话对齐（`x-question-id` 等），可缺省。
  */
-export async function requestThreadTitle(threadId: string, text?: string): Promise<void> {
+export async function requestThreadTitle(
+  threadId: string,
+  text?: string,
+  turnId?: string,
+): Promise<void> {
   if (threadId.startsWith("mock-") || threadId.startsWith("local-")) return;
   try {
+    const body: { text?: string; turnId?: string } = {};
+    if (text) body.text = text;
+    if (turnId) body.turnId = turnId;
     await requestJson<{ status?: string }>(
       "POST",
       `/api/threads/${encodeURIComponent(threadId)}/title`,
-      text ? { text } : {},
+      body,
     );
   } catch {
     // 静默：标题是增强项，失败不影响对话。

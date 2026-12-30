@@ -119,11 +119,11 @@ async fn mount_completed_worker(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn v2_nested_spawn_checks_shared_active_execution_capacity() -> Result<()> {
+async fn v2_nested_spawn_from_subagent_is_rejected_as_leaf() -> Result<()> {
     let server = start_mock_server().await;
     let first_args = serde_json::to_string(&json!({
         "message": FIRST_TASK,
-        "task_name": "first",
+        "task_name": "first", "title": "First task",
     }))?;
     mount_sse_once_match(
         &server,
@@ -142,7 +142,7 @@ async fn v2_nested_spawn_checks_shared_active_execution_capacity() -> Result<()>
     .await;
     let second_args = serde_json::to_string(&json!({
         "message": SECOND_TASK,
-        "task_name": "second",
+        "task_name": "second", "title": "Second task",
     }))?;
     mount_sse_once_match(
         &server,
@@ -207,9 +207,11 @@ async fn v2_nested_spawn_checks_shared_active_execution_capacity() -> Result<()>
         }
     })
     .await?;
-    assert_eq!(
-        second_output,
-        "collab spawn failed: agent thread limit reached"
+    // Thread-spawned workers are leaves: spawn_agent is not even registered
+    // for them, so the nested call is unsupported before capacity checks.
+    assert!(
+        second_output.contains("unsupported call") && second_output.contains("spawn_agent"),
+        "nested spawn from a leaf sub-agent should be unsupported: {second_output}"
     );
     assert_eq!(test.thread_manager.list_thread_ids().await.len(), 2);
 
@@ -226,7 +228,7 @@ async fn child_turn_start_preserves_root_attribution() -> Result<()> {
         "first-call",
         "spawn_agent",
         json!({
-            "message": FIRST_TASK, "task_name": "first", "fork_turns": "none",
+            "message": FIRST_TASK, "task_name": "first", "title": "First task", "fork_turns": "none",
         }),
     )
     .await;
@@ -345,7 +347,7 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
         FIRST_PROMPT,
         "first-call",
         "spawn_agent",
-        json!({ "message": FIRST_TASK, "task_name": "first", "fork_turns": "none" }),
+        json!({ "message": FIRST_TASK, "task_name": "first", "title": "First task", "fork_turns": "none" }),
     )
     .await;
     mount_completed_worker(&server, FIRST_TASK, "first-call").await;
@@ -355,7 +357,7 @@ async fn v2_residency_reload_preserves_inherited_environment_and_tools(
         EVICT_PROMPT,
         "replacement-call",
         "spawn_agent",
-        json!({ "message": SECOND_TASK, "task_name": "replacement", "fork_turns": "none" }),
+        json!({ "message": SECOND_TASK, "task_name": "replacement", "title": "Replacement task", "fork_turns": "none" }),
     )
     .await;
     mount_completed_worker(&server, SECOND_TASK, "replacement-call").await;
@@ -640,7 +642,7 @@ async fn tree_shutdown_waits_for_children_without_affecting_other_roots() -> Res
         FIRST_PROMPT,
         "first-call",
         "spawn_agent",
-        json!({"message": FIRST_TASK, "task_name": "first", "fork_turns": "none"}),
+        json!({"message": FIRST_TASK, "task_name": "first", "title": "First task", "fork_turns": "none"}),
     )
     .await;
     mount_completed_worker(&server, FIRST_TASK, "first-call").await;

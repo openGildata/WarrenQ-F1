@@ -1,0 +1,8 @@
+# The checker dependencies (marked, parse5, entities) are vendored into
+# node_modules so validate.mjs / read-tables.mjs run offline without an
+# install step. They are embedded by include_dir! at build time, so this
+# directory must stay tracked despite the repo-wide node_modules ignore.
+!node_modules/
+!node_modules/**
+# Source maps are debug-only artifacts; the offline checker does not need them.
+*.map

@@ -312,19 +312,34 @@ pub(super) async fn model_catalog_refresh_requests(
         !listing.contains("hidden-model"),
         "hidden picker model should be omitted from model catalog: {catalog:?}"
     );
+    if multi_agent_version == MultiAgentVersion::V2 {
+        assert!(
+            description.contains("cannot spawn further sub-agents")
+                && description.contains("Leaf task gate")
+                && description.contains("Anti-duplicate"),
+            "expected leaf semantics, lightweight gate, and anti-duplicate rule in v2 spawn_agent description: {description:?}"
+        );
+    }
     if multi_agent_version == MultiAgentVersion::V1 {
         assert!(
-        description.contains(
-            "Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work."
-        ),
-        "expected explicit authorization rule in spawn_agent description: {description:?}"
-    );
+            description.contains("Classify before delegating")
+                && !description.contains("Do not spawn sub-agents unless"),
+            "expected tiered delegation policy in spawn_agent description: {description:?}"
+        );
         assert!(
-        description.contains(
-            "Requests for depth, thoroughness, research, investigation, or detailed codebase analysis do not count as permission to spawn."
-        ) && description.contains("### When to delegate vs. do the subtask yourself"),
-        "expected delegation decision guidance in spawn_agent description: {description:?}"
-    );
+            description.contains("### Designing delegated subtasks"),
+            "expected delegation decision guidance in spawn_agent description: {description:?}"
+        );
+        assert!(
+            description.contains("Completion gate") && !description.contains("very sparingly"),
+            "expected wait-until-final completion gate without wait-discouraging guidance: {description:?}"
+        );
+        assert!(
+            description.contains("Leaf task gate")
+                && description.contains("within about 5 minutes")
+                && description.contains("Anti-duplicate"),
+            "expected lightweight leaf gate and anti-duplicate rule in spawn_agent description: {description:?}"
+        );
         assert!(
             !description.contains("A mini model can solve many tasks faster than the main model."),
             "spawn_agent description should not encourage choosing a smaller model by default: {description:?}"
@@ -432,10 +447,10 @@ async fn configured_agent_roles_control_spawn_agent_type(
                         description: Some("Research role".to_string()),
                         config_file: None,
                         nickname_candidates: None,
-                agents_md: None,
-                required_skills: None,
-                model: None,
-            },
+                        agents_md: None,
+                        required_skills: None,
+                        model: None,
+                    },
                 );
             }
         })
@@ -485,7 +500,7 @@ async fn multi_agent_v2_wait_guidance_uses_overridable_developer_instructions(
     let developer_messages = request.message_input_texts("developer");
     let has_wait_guidance = developer_messages.iter().any(|message| {
         message.contains(
-            "When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.",
+            "When calling `wait_agent`, prefer longer waits (minutes): it returns as soon as any sub-agent finishes, so call it again while others are still running.",
         )
     });
     assert_eq!(has_wait_guidance, expected_wait_guidance);
@@ -497,7 +512,10 @@ async fn multi_agent_v2_wait_guidance_uses_overridable_developer_instructions(
         wait_agent_tool
             .pointer("/parameters/properties/timeout_ms/description")
             .and_then(Value::as_str),
-        Some("Timeout in milliseconds. Defaults to 30000, min 10000, max 3600000.")
+        Some(
+            "Timeout in milliseconds. Defaults to 180000, min 180000, max 3600000. \
+                Returns as soon as any sub-agent finishes or is interrupted; call again while sub-agents are still running.",
+        )
     );
 
     Ok(())
@@ -517,8 +535,7 @@ async fn multi_agent_v2_cold_resume_refreshes_legacy_usage_hints_once(
 ) -> Result<()> {
     let resumed_root_agent_usage_hint_text = resumed_root_agent_usage_hint_text.map(str::to_string);
     let legacy_root_agent_usage_hint_text = "Legacy root instructions.";
-    let wait_guidance =
-        "When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.";
+    let wait_guidance = "When calling `wait_agent`, prefer longer waits (minutes): it returns as soon as any sub-agent finishes, so call it again while others are still running.";
     let config_toml = format!(
         "[features.multi_agent_v2]\nenabled = true\nwait_agent_enabled = {wait_agent_enabled}\n"
     );
@@ -674,7 +691,10 @@ async fn multi_agent_v2_cold_resume_refreshes_legacy_usage_hints_once(
                 wait_agent_tool
                     .pointer("/parameters/properties/timeout_ms/description")
                     .and_then(Value::as_str),
-                Some("Timeout in milliseconds. Defaults to 30000, min 10000, max 3600000.")
+                Some(
+                    "Timeout in milliseconds. Defaults to 180000, min 180000, max 3600000. \
+                Returns as soon as any sub-agent finishes or is interrupted; call again while sub-agents are still running.",
+                )
             );
         }
     }
@@ -691,8 +711,7 @@ async fn multi_agent_v2_resume_refreshes_changed_wait_guidance(
     initial_wait_agent_enabled: bool,
     resumed_wait_agent_enabled: bool,
 ) -> Result<()> {
-    let wait_guidance =
-        "When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.";
+    let wait_guidance = "When calling `wait_agent`, prefer longer waits (minutes): it returns as soon as any sub-agent finishes, so call it again while others are still running.";
     let initial_config_toml = format!(
         "[features.multi_agent_v2]\nenabled = true\nwait_agent_enabled = {initial_wait_agent_enabled}\n"
     );
@@ -870,7 +889,7 @@ wait_agent_enabled = {wait_agent_enabled}
             .iter()
             .any(|message| {
                 message.contains(
-                "When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.",
+                "When calling `wait_agent`, prefer longer waits (minutes): it returns as soon as any sub-agent finishes, so call it again while others are still running.",
             )
             }),
         wait_agent_enabled

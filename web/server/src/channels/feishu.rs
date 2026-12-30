@@ -116,9 +116,9 @@ pub fn build_interactive_card(text: &str) -> serde_json::Value {
     })
 }
 
-/// 超长按 4000 字符分片（飞书文本上限宽松，与 TG 4096 对齐策略）。
+/// 超长按 4000 字符分片（飞书文本上限宽松，与 TG 4096 对齐策略，按字符数防中文多切）。
 pub fn split_text(text: &str, limit: usize) -> Vec<String> {
-    if text.len() <= limit {
+    if text.chars().count() <= limit {
         return vec![text.to_string()];
     }
     text.chars()
@@ -597,6 +597,7 @@ mod tests {
                 Some(&account.account_id),
                 "本轮结果",
                 &[path, directory.path().join("missing.pdf")],
+                None,
             )
             .await;
         server.abort();

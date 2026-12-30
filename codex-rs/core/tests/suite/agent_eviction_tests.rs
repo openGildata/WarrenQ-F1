@@ -64,7 +64,7 @@ async fn queued_mail_and_cancelled_eviction_keep_worker_ownership() -> Result<()
         FIRST_PROMPT,
         "first-call",
         "spawn_agent",
-        json!({ "message": FIRST_TASK, "task_name": "first", "fork_turns": "none" }),
+        json!({ "message": FIRST_TASK, "task_name": "first", "title": "First task", "fork_turns": "none" }),
     )
     .await;
     mount_completed_worker(&server, FIRST_TASK, "first-call").await;
@@ -90,7 +90,7 @@ async fn queued_mail_and_cancelled_eviction_keep_worker_ownership() -> Result<()
         "reclaim the queued worker",
         "blocked-spawn",
         "spawn_agent",
-        json!({ "message": SECOND_TASK, "task_name": "replacement", "fork_turns": "none" }),
+        json!({ "message": SECOND_TASK, "task_name": "replacement", "title": "Replacement task", "fork_turns": "none" }),
     )
     .await;
 
@@ -151,7 +151,10 @@ async fn queued_mail_and_cancelled_eviction_keep_worker_ownership() -> Result<()
     ThreadIdle::wait(&test.codex).await;
     assert_eq!(
         blocked_spawn.function_call_output_text("blocked-spawn"),
-        Some("collab spawn failed: agent thread limit reached".to_string()),
+        Some(
+            "agent thread limit reached (max 1 concurrent threads). Do not retry immediately and do not rename the task to bypass the limit: wait for a running sub-agent to finish, then retry once; if the task duplicates an in-flight sub-agent, reuse it with followup_task/send_input instead."
+                .to_string(),
+        ),
     );
     assert!(test.thread_manager.get_thread(first_id).await.is_ok());
 
@@ -173,7 +176,7 @@ async fn queued_mail_and_cancelled_eviction_keep_worker_ownership() -> Result<()
                 "cancelled-spawn",
                 MULTI_AGENT_V2_NAMESPACE,
                 "spawn_agent",
-                &json!({ "message": SECOND_TASK, "task_name": "replacement", "fork_turns": "none" }).to_string(),
+                &json!({ "message": SECOND_TASK, "task_name": "replacement", "title": "Replacement task", "fork_turns": "none" }).to_string(),
             ),
             ev_completed("eviction-response"),
         ]),
@@ -224,7 +227,7 @@ async fn queued_mail_and_cancelled_eviction_keep_worker_ownership() -> Result<()
         "retry replacement",
         "replacement-call",
         "spawn_agent",
-        json!({ "message": SECOND_TASK, "task_name": "replacement", "fork_turns": "none" }),
+        json!({ "message": SECOND_TASK, "task_name": "replacement", "title": "Replacement task", "fork_turns": "none" }),
     )
     .await;
     mount_completed_worker(&server, SECOND_TASK, "replacement-call").await;

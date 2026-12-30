@@ -403,6 +403,10 @@ pub enum ThreadItem {
         kind: SubAgentActivityKind,
         agent_thread_id: String,
         agent_path: String,
+        /// User-facing short task title supplied at spawn; absent from older records.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        agent_title: Option<String>,
     },
     WebSearch(WebSearchItem),
     #[serde(rename_all = "camelCase")]
@@ -996,6 +1000,7 @@ impl From<CoreTurnItem> for ThreadItem {
                 kind: activity.kind.into(),
                 agent_thread_id: activity.agent_thread_id.to_string(),
                 agent_path: String::from(activity.agent_path),
+                agent_title: activity.agent_title,
             },
             CoreTurnItem::WebSearch(search) => ThreadItem::WebSearch(WebSearchItem {
                 id: search.id,
@@ -1020,6 +1025,25 @@ impl From<CoreTurnItem> for ThreadItem {
                     tool: item.tool,
                     arguments: serde_json::json!({
                         "query": item.query,
+                        "endpoint": item.endpoint,
+                    }),
+                    status: jy_query_status(&item.status),
+                    content_items: item.error.clone().map(|error| {
+                        vec![DynamicToolCallOutputContentItem::InputText { text: error }]
+                    }),
+                    success: Some(item.status == "completed"),
+                    duration_ms: item
+                        .duration_ms
+                        .and_then(|duration| i64::try_from(duration).ok()),
+                },
+                // python_exec surfaces through the same dynamic-tool shape (summary
+                // arguments only; the executed code is not echoed into the item).
+                ExtensionItem::PythonExec(item) => ThreadItem::DynamicToolCall {
+                    id: item.id,
+                    namespace: Some("python".to_string()),
+                    tool: "python_exec".to_string(),
+                    arguments: serde_json::json!({
+                        "exitCode": item.exit_code,
                         "endpoint": item.endpoint,
                     }),
                     status: jy_query_status(&item.status),

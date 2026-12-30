@@ -133,9 +133,9 @@ pub fn ensure_windows_sandbox_default_or_warn(codex_home: &Path) {
              (workspace-write now effective; set {DISABLE_ENV}=1 to opt out)",
             path.display()
         ),
-        Ok(EnsureOutcome::AlreadyConfigured(value)) => tracing::info!(
-            "windows sandbox: [windows].sandbox already set to {value}, keeping it"
-        ),
+        Ok(EnsureOutcome::AlreadyConfigured(value)) => {
+            tracing::info!("windows sandbox: [windows].sandbox already set to {value}, keeping it")
+        }
         Ok(EnsureOutcome::DisabledByEnv) => {
             tracing::info!("windows sandbox: default skipped ({DISABLE_ENV} set)")
         }

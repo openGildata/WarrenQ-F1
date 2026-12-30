@@ -1,5 +1,5 @@
 // B/C tool display mapping (frontend title only, no protocol change).
-// A区(JY 13个)保持原样；B区 Core 原生 + C区扩展命名空间工具新增于此。
+// A区(JY 13 个 + JY-Compute 数据计算)；B区 Core 原生 + C区扩展命名空间工具新增于此。
 // Backend truth:
 // - Core tools: `codex-rs/core/src/tools/handlers/*_spec.rs` + `spec_plan.rs`
 // - Ext tools: `codex-rs/ext/memories|goal|web-search|image-generation`
@@ -21,6 +21,7 @@ const JY_TOOL_TITLES: Record<string, string> = {
   "jy-bondmultiplefactorfilter": "智能选债",
   "jy-indexmultiplefactorfilter": "智能选指数",
   "jy-icenterprisedataquery": "工商数据",
+  "jy-compute": "数据计算",
 };
 
 /** Case-insensitive lookup; returns undefined when the tool is not a known JY tool. */
@@ -71,6 +72,7 @@ const CORE_TOOL_TITLES: Record<string, string> = {
   write_stdin: "进程写入",
   // 文件（系统无 read/write/edit 独立函数工具，只有 apply_patch）
   apply_patch: "文件编辑",
+  report_artifacts: "任务产出",
   // 问答（表19澄清+表20确认二合一）
   request_user_input: "请求确认",
   request_user_input_async: "请求确认",

@@ -56,6 +56,9 @@ def get_bounding_box_messages(fields_json_stream) -> list[str]:
     return messages
 
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] in ("-h", "--help"):
+        print("Usage: check_bounding_boxes.py [fields.json]")
+        sys.exit(0)
     if len(sys.argv) != 2:
         print("Usage: check_bounding_boxes.py [fields.json]")
         sys.exit(1)
@@ -63,3 +66,4 @@ if __name__ == "__main__":
         messages = get_bounding_box_messages(f)
     for msg in messages:
         print(msg)
+    sys.exit(1 if any(msg.startswith("FAILURE") for msg in messages) else 0)

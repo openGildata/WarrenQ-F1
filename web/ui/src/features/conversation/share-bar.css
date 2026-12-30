@@ -1,0 +1,78 @@
+/* 对话分享：底栏 + 消息流内勾选 + 结果弹窗（对标源 share.css，类名一致）。 */
+/* 结果弹窗已统一走公用 Modal，此处只留底栏/勾选 + 预览图样式。 */
+.share-bottom-bar-container {
+  border-top: 1px solid var(--border, #e8e8e8);
+  background: var(--bg-elevated, #fff);
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+}
+.share-bottom-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.share-bottom-bar__left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.share-bottom-bar__select-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.share-bottom-bar__actions {
+  display: flex;
+  gap: 8px;
+}
+.share-bottom-bar__generate:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.share-bottom-bar__empty {
+  font-size: 12px;
+  color: var(--text-muted, #8e9091);
+  padding: 4px 0;
+}
+/* 消息流内勾选（原项目 share-round / share-checkbox 口径）。 */
+/* 只框最终结论：选中轮次里仅最后一条 user + 最后一条 agent 描边，中间 thinking/tool/草稿不进框。 */
+.share-round {
+  position: relative;
+}
+.share-final--selected .chat-msg--user .chat-bubble,
+.share-final--selected .chat-msg--agent .chat-bubble {
+  outline: 2px solid rgba(0, 128, 255, 0.35);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+.share-checkbox {
+  position: absolute;
+  top: 12px;
+  left: -4px;
+  z-index: 2;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+  border: 1px solid #e6e8eb;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.share-checkbox input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+  accent-color: var(--accent, #0080ff);
+}
+/* 分享结果预览（公用 Modal 内容区）：白底圆角图；提示走公用 Toast，此处不留内联样式。 */
+.share-result__img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  background: #fff;
+}

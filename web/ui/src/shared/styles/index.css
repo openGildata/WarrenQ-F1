@@ -1004,6 +1004,10 @@ button.link { background: none; border: none; color: #0080ff; cursor: pointer; p
 .modal-btn--primary:disabled { background: #b0d4ff; border-color: #b0d4ff; cursor: not-allowed; }
 .modal-btn--danger { background: #f53f3f; border: 1px solid #f53f3f; color: #fff; }
 .modal-btn--danger:hover { background: #e63838; border-color: #e63838; }
+/* 公用瞬态提示（portal 到 body，盖在 Modal 滚动区之上；口径同技能广场 skills-batch-toast）。 */
+.kit-toast { position: fixed; top: calc(var(--app-header-h, 36px) + 12px); left: 50%; transform: translateX(-50%); z-index: 1100; display: flex; align-items: center; gap: 8px; height: 40px; max-width: min(90vw, 640px); padding: 0 12px; background: #fff; border-radius: 4px; box-shadow: 0 4px 24px rgba(0, 25, 50, 0.12); font-family: "PingFang SC", system-ui, -apple-system, sans-serif; font-size: 14px; line-height: 20px; color: #1e1f1f; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kit-toast__icon { display: inline-flex; width: 16px; height: 16px; flex-shrink: 0; }
+.kit-toast__icon svg { width: 16px; height: 16px; }
 @keyframes modal-overlay-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes modal-overlay-out { from { opacity: 1; } to { opacity: 0; } }
 @keyframes modal-container-in { from { opacity: 0; transform: translateY(12px) scale(0.96); } to { opacity: 1; transform: translateY(0) scale(1); } }

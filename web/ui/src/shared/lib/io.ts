@@ -210,7 +210,15 @@ export class ApiError extends Error {
   status: number;
   body: unknown;
   constructor(status: number, body: unknown, path: string) {
-    super(`api ${status} ${path}`);
+    // 后端错误统一为 {error: "具体原因"}，把原文带进 message：
+    // 只显示状态码会让弹窗类调用方（只读 e.message）无从排障（如发码 502 看不见是未配置还是认证失败）。
+    const detail =
+      typeof body === "object" && body !== null && "error" in body && typeof (body as { error: unknown }).error === "string"
+        ? (body as { error: string }).error
+        : typeof body === "string" && body.trim()
+          ? body
+          : "";
+    super(detail ? `api ${status} ${path}: ${detail}` : `api ${status} ${path}`);
     this.name = "ApiError";
     this.status = status;
     this.body = body;

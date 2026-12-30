@@ -12,7 +12,26 @@ pub use codex_utils_string::approx_tokens_from_byte_count;
 use codex_utils_string::truncate_middle_chars;
 use codex_utils_string::truncate_middle_with_token_budget;
 
+pub mod spill;
+
 pub use codex_protocol::protocol::TruncationPolicy;
+pub use spill::DEFAULT_VIEW_MAX_BYTES;
+pub use spill::DEFAULT_VIEW_MAX_LINES;
+pub use spill::MAX_ENTRIES_PER_SCOPE;
+pub use spill::MAX_VIEW_MAX_BYTES;
+pub use spill::SpillBytesLookup;
+pub use spill::SpillExtraMeta;
+pub use spill::SpillKind;
+pub use spill::SpillLookup;
+pub use spill::SpillMeta;
+pub use spill::SpillWriter;
+pub use spill::ToolOutputStore;
+pub use spill::ViewLookup;
+pub use spill::ViewMode;
+pub use spill::ViewPage;
+pub use spill::ViewRequest;
+pub use spill::is_valid_output_id;
+pub use spill::now_ms;
 
 /// Adds the existing 20% allowance for serialization and headers.
 /// Saved history budgets already include this allowance.

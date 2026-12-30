@@ -753,8 +753,11 @@ async fn steer_interrupts_wait_agent_and_is_sent_in_follow_up_request() {
     assert_eq!(
         serde_json::from_str::<Value>(wait_output).expect("parse wait_agent output"),
         json!({
-            "message": "Wait interrupted by new input.",
+            "message": "Wait interrupted by new input.\n\nRequested timeout of 10000ms was clamped to the minimum of 180000ms.",
             "timed_out": false,
+            "finished": [],
+            "interrupted": [],
+            "still_running": [],
         })
     );
 

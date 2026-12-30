@@ -86,6 +86,9 @@ if not exist "%VITE_DIST%\index.html" (
 )
 echo   dist ok.
 
+node web\office\prepare.mjs
+if errorlevel 1 exit /b 1
+
 echo [3/7] building codex backend (release, may take a while)...
 call cargo build --release --manifest-path codex-rs\Cargo.toml -p codex-app-server -p codex-windows-sandbox
 if errorlevel 1 (
@@ -135,9 +138,38 @@ if errorlevel 1 (
 )
 echo   sidecars staged.
 
+rem Stage bundled portable PowerShell 7 into src-tauri\tools\powershell for tauri resources.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stage-bundled-pwsh.ps1
+if errorlevel 1 (
+  echo ERROR: stage bundled pwsh failed.
+  pause
+  exit /b 1
+)
+rem Stage bundled portable Python into src-tauri\tools\python for tauri resources.
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stage-bundled-python.ps1
+if errorlevel 1 (
+  echo ERROR: stage bundled python failed.
+  pause
+  exit /b 1
+)
 echo [6/7] tauri build (NSIS installer, may take a while)...
+rem Guard: src-tauri\nsis\installer.nsi is a vendored copy of the tauri-bundler template with one
+rem local patch (marker WQ-F1-INPLACE-UPGRADE: upgrade in place, no "uninstall before installing").
+rem Re-syncing the template from a newer tauri-cli can silently drop that patch, so fail loudly.
+if not exist "%TAURI_DIR%\nsis\installer.nsi" (
+  echo ERROR: missing %TAURI_DIR%\nsis\installer.nsi (custom NSIS template).
+  pause
+  exit /b 1
+)
+findstr /C:"WQ-F1-INPLACE-UPGRADE" "%TAURI_DIR%\nsis\installer.nsi" >nul
+if errorlevel 1 (
+  echo ERROR: custom NSIS template lost the WQ-F1-INPLACE-UPGRADE patch.
+  echo        Re-apply it before bundling, otherwise upgrades uninstall the old version first.
+  pause
+  exit /b 1
+)
 pushd "%TAURI_DIR%"
-call cargo tauri build --bundles nsis
+call cargo tauri build --bundles nsis --config tauri.office.conf.json
 set TAURI_RC=%errorlevel%
 popd
 if not "%TAURI_RC%"=="0" (
@@ -186,6 +218,26 @@ if not exist "%TAURI_PKG%\dist\index.html" (
   echo ERROR: portable dist missing index.html after copy.
   pause
   exit /b 1
+)
+xcopy /E /I /Y "web\office\dist\Addin\Office" "%TAURI_PKG%\Addin\Office\" >nul
+if errorlevel 1 exit /b 1
+rem Portable layout: bundled pwsh must sit beside the exe too under tools\powershell.
+if exist "%TAURI_DIR%\tools\powershell" (
+  xcopy /E /I /Y "%TAURI_DIR%\tools\powershell" "%TAURI_PKG%\tools\powershell\" >nul
+  if errorlevel 1 (
+    echo ERROR: copy portable bundled pwsh failed.
+    pause
+    exit /b 1
+  )
+)
+rem Portable layout: bundled python must sit beside the exe too under tools\python.
+if exist "%TAURI_DIR%\tools\python" (
+  xcopy /E /I /Y "%TAURI_DIR%\tools\python" "%TAURI_PKG%\tools\python\" >nul
+  if errorlevel 1 (
+    echo ERROR: copy portable bundled python failed.
+    pause
+    exit /b 1
+  )
 )
 echo   artifacts ok.
 

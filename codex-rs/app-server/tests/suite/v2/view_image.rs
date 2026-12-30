@@ -81,6 +81,7 @@ async fn fresh_context_subagent_inherits_disabled_view_image_and_mcp_tools() -> 
                 &serde_json::to_string(&json!({
                     "message": CHILD_PROMPT,
                     "task_name": "mcp_worker",
+                    "title": "MCP worker",
                     "fork_turns": "none",
                 }))?,
             ),

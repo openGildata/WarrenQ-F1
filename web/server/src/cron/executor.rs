@@ -10,7 +10,7 @@
 //!
 //! 执行期间的文件写权限请求由 Web 用户决定，其他反向请求拒绝。
 //!
-//! 投递：`none` 不投；`webhook` 逐个 HTTP POST（10s 超时）；`announce/feishu/wecom/weixin`
+//! 投递：`none` 不投；`webhook` 逐个 HTTP POST（10s 超时）；`announce/feishu/wecom/weixin/dingtalk/email`
 //! 走 `ChannelManager::send_cron_content` 投递正文和单独的产物文件；
 //! `targets[]` 非空时为唯一目标来源（对旧项目 `delivery-plan` 的移植），多目标逐个发聚合
 //! `delivered/partial/not-delivered`。
@@ -22,7 +22,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::handlers::{cron_artifacts::delivery_files, thread_title::TitleGenerator};
+use crate::handlers::{
+    cron_artifacts::delivery_files,
+    thread_title::{TitleGenerator, TitleTrackingContext},
+};
 use crate::infra::model_provider::{
     is_stale_thread_error, is_stale_thread_provider, resolve_model_ref, ModelRef,
 };
@@ -214,7 +217,7 @@ async fn run_payload(
         session.turn_id = Some(turn_id.to_string());
         approval_turn.set_turn_id(turn_id);
         if thread.needs_title {
-            spawn_title_generation(ctx, &thread, text);
+            spawn_title_generation(ctx, &thread, text, turn_id);
         }
         let wait = resolve_timeout_ms(job)
             .map(Duration::from_millis)
@@ -710,6 +713,9 @@ async fn start_thread_for_job(
             params["model"] = Value::String(model.model.clone());
             params["modelProvider"] = Value::String(model.provider.clone());
         }
+        // resume 必须显式下发沙箱/审批：不带时上游回填 rollout 里的
+        // `permission_profile`（历史上是 read-only），定时任务写产物永远失败。
+        crate::infra::headless_permissions::apply(&mut params);
         match conn.request("thread/resume", params).await {
             Ok(res) => {
                 let provider = res.get("modelProvider").and_then(Value::as_str);
@@ -758,6 +764,8 @@ async fn start_thread_for_job(
     if let Some(cwd) = &job.cwd {
         params["cwd"] = Value::String(cwd.clone());
     }
+    // 沙箱/审批策略显式下发：不传时上游默认 read-only，产物目录写不进去。
+    crate::infra::headless_permissions::apply(&mut params);
     let started = conn.request("thread/start", params).await?;
     let id = started
         .get("thread")
@@ -806,12 +814,17 @@ async fn save_session_binding(
         .ok_or_else(|| format!("cron job {} not found", job.id))
 }
 
-fn spawn_title_generation(ctx: &ExecutorContext, thread: &JobThread, text: &str) {
+fn spawn_title_generation(ctx: &ExecutorContext, thread: &JobThread, text: &str, turn_id: &str) {
     let titles = Arc::clone(&ctx.titles);
     let upstream_ws = ctx.upstream_ws.clone();
     let thread_id = thread.id.clone();
     let model = thread.model.clone();
     let first_prompt = thread.created.then(|| text.to_string());
+    // 追踪头对齐：本轮 turn id + cron 标记（与主对话 `x-question-id`/`x-chat-type` 同源）。
+    let tracking = TitleTrackingContext {
+        turn_id: Some(turn_id.to_string()),
+        cron: true,
+    };
     tokio::spawn(async move {
         if let Err(err) = titles
             .generate(
@@ -820,6 +833,7 @@ fn spawn_title_generation(ctx: &ExecutorContext, thread: &JobThread, text: &str)
                 first_prompt.as_deref(),
                 0,
                 Some(&model),
+                tracking,
             )
             .await
         {
@@ -880,7 +894,7 @@ fn resolve_targets(job: &CronJob) -> (Vec<SendTarget>, Vec<String>) {
                             t.to
                         )),
                     },
-                    "feishu" | "lark" | "wecom" | "wecom-app" | "wecom_app" | "qywx" | "weixin" | "wechat" | "wx" => {
+                    "feishu" | "lark" | "wecom" | "wecom-app" | "wecom_app" | "qywx" | "weixin" | "wechat" | "wx" | "dingtalk" | "ding" | "dd" | "email" => {
                         targets.push(SendTarget::Im {
                             channel: ch,
                             to: opt_trim(t.to.as_ref()),
@@ -890,10 +904,10 @@ fn resolve_targets(job: &CronJob) -> (Vec<SendTarget>, Vec<String>) {
                         });
                     }
                     "announce" => errors.push(format!(
-                        "{label}: targets[] 内 channel=announce 无意义，请写具体通道（feishu/wecom/weixin/webhook）"
+                        "{label}: targets[] 内 channel=announce 无意义，请写具体通道（feishu/wecom/weixin/dingtalk/email/webhook）"
                     )),
                     other => errors.push(format!(
-                        "{label}: 不支持的推送通道：{other}（仅支持 feishu/wecom/weixin/webhook）"
+                        "{label}: 不支持的推送通道：{other}（仅支持 feishu/wecom/weixin/dingtalk/email/webhook）"
                     )),
                 }
             }
@@ -937,11 +951,15 @@ fn resolve_targets(job: &CronJob) -> (Vec<SendTarget>, Vec<String>) {
                 label: "delivery".to_string(),
             });
         }
+        DeliveryMode::Unknown => errors.push(
+            "未知投递模式：delivery.mode 取值无法识别（仅支持 announce/webhook/feishu/wecom/weixin），已跳过投递"
+                .to_string(),
+        ),
         DeliveryMode::Announce => {
             let ch = d.channel.as_deref().unwrap_or("").trim().to_lowercase();
             if ch.is_empty() {
                 errors.push(
-                    "announce 缺少 channel：请填 feishu/wecom/weixin 之一，并填 chatId/to"
+                    "announce 缺少 channel：请填 feishu/wecom/weixin/dingtalk/email 之一，并填 chatId/to"
                         .to_string(),
                 );
             } else if ch == "webhook" {
@@ -965,6 +983,10 @@ fn resolve_targets(job: &CronJob) -> (Vec<SendTarget>, Vec<String>) {
                 "weixin",
                 "wechat",
                 "wx",
+                "dingtalk",
+                "ding",
+                "dd",
+                "email",
             ]
             .contains(&ch.as_str())
             {
@@ -977,7 +999,7 @@ fn resolve_targets(job: &CronJob) -> (Vec<SendTarget>, Vec<String>) {
                 });
             } else {
                 errors.push(format!(
-                    "announce 不支持的通道：{ch}（仅支持 feishu/wecom/weixin/webhook）"
+                    "announce 不支持的通道：{ch}（仅支持 feishu/wecom/weixin/dingtalk/email/webhook）"
                 ));
             }
         }
@@ -1063,6 +1085,8 @@ async fn apply_delivery(
                 account_id,
                 label,
             } => {
+                // 邮件主题：源 `delivery-dispatch` 口径「定时任务「job.name」执行完成」（IM 通道忽略）。
+                let subject = format!("定时任务「{}」执行完成", job.name);
                 match ctx
                     .channels
                     .send_cron_content(
@@ -1072,6 +1096,7 @@ async fn apply_delivery(
                         account_id.as_deref(),
                         &text,
                         attachments,
+                        Some(&subject),
                     )
                     .await
                 {

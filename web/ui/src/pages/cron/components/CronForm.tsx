@@ -1,7 +1,7 @@
 // 创建/编辑表单（React 重写，对标源 chat-standalone/cron-create.ts 的分节结构）。
 // cadence 模型与源一致（常规：单次/每小时/每天/每周/每月/自定义；监控：分钟/小时），
 // 映射到本项目后端 schedule（at/every/cron）。ui-date-picker 等 lit 组件用原生
-// input[type=date/time/number] 代替；推送走 3 渠道网格 + announce/targets 真通道
+// input[type=date/time/number] 代替；推送走 5 渠道网格 + announce/targets 真通道
 // （对标源 cron-push.ts）；微信 30min 下限全链路钳制。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listWorkspaces } from "../../../api/workspaces";
@@ -12,10 +12,14 @@ import { CronPromptEditor, type CronPromptEditorHandle } from "./CronPromptEdito
 import wecomPushImg from "../../../assets/cron/push-channels/wecom.png";
 import weixinPushImg from "../../../assets/cron/push-channels/weixin.png";
 import feishuPushImg from "../../../assets/cron/push-channels/feishu.png";
+import dingtalkPushImg from "../../../assets/cron/push-channels/dingtalk.png";
+import emailPushImg from "../../../assets/cron/push-channels/email.svg";
 import type { CreateCronJob, CronJob } from "../../../entities/cron/types";
 import { DropdownSelect, type DropdownSelectChangeDetail } from "../../../shared/ui-kit/DropdownSelect";
 import {
   fetchChannelStatus,
+  fetchDingtalkAccounts,
+  fetchEmailBinding,
   fetchFeishuAccounts,
   fetchWecomAccounts,
   fetchWeixinAccounts,
@@ -66,6 +70,8 @@ export const PUSH_CHANNEL_OPTIONS: PushChannelOption[] = [
   { id: "wecom", label: "企业微信" },
   { id: "weixin", label: "微信" },
   { id: "feishu", label: "飞书" },
+  { id: "dingtalk", label: "钉钉" },
+  { id: "email", label: "邮箱" },
 ];
 
 /** 推送渠道真实图标（对标源 PUSH_CHANNEL_ICONS，直接复用源 push-channels 资产）。 */
@@ -73,6 +79,8 @@ export const PUSH_CHANNEL_ICONS: Record<string, string> = {
   wecom: wecomPushImg,
   weixin: weixinPushImg,
   feishu: feishuPushImg,
+  dingtalk: dingtalkPushImg,
+  email: emailPushImg,
 };
 
 /** 微信推送渠道 id（本仓库后端规范用 weixin；兼容源 openclaw-weixin 读入时归一）。 */
@@ -89,6 +97,7 @@ export function normalizePushChannelId(raw: string): string {
   if (v === LEGACY_WEIXIN_PUSH_CHANNEL_ID || v === "wechat" || v === "wx") return "weixin";
   if (v === "qywx" || v === "wecom-app" || v === "wecom_app") return "wecom";
   if (v === "lark") return "feishu";
+  if (v === "ding" || v === "dd") return "dingtalk";
   return v;
 }
 
@@ -108,10 +117,23 @@ export function clampMonitorIntervalForWeixin(form: {
   return Math.max(resolveMonitorIntervalMin(form), form.monitorInterval);
 }
 
+/** 需要用户显式填目标才能投递的渠道（后端没有可用的默认收件人）。 */
+export const PUSH_TARGET_REQUIRED_CHANNELS: Record<string, { placeholder: string; hint: string }> = {
+  dingtalk: {
+    placeholder: "user:<userId> 或 group:<openConversationId>",
+    hint: "钉钉必须填目标：留空会退回该账号「最近一次会话」，新配账号在有人发过消息前投递必失败。",
+  },
+  email: {
+    placeholder: "收件邮箱，如 you@example.com",
+    hint: "留空则投递到「个人中心 → 邮箱集成」里已验证的收件邮箱。",
+  },
+};
+
 /** 表单开关状态 → 后端 delivery（对标源 buildDeliveryFromPushChannels；weixin 直写后端规范）。 */
 export function buildDeliveryFromPushChannels(
   pushChannels: string[],
-): { mode: "none" } | { mode: "announce"; targets: Array<{ channel: string }> } {
+  pushTargets?: Record<string, string>,
+): { mode: "none" } | { mode: "announce"; targets: Array<{ channel: string; to?: string }> } {
   const norm = pushChannels.map(normalizePushChannelId);
   const selected = PUSH_CHANNEL_OPTIONS.filter((o) => norm.includes(o.id));
   if (selected.length === 0) {
@@ -119,8 +141,27 @@ export function buildDeliveryFromPushChannels(
   }
   return {
     mode: "announce",
-    targets: selected.map((o) => ({ channel: o.id })),
+    targets: selected.map((o) => {
+      // 钉钉/邮箱等无默认收件人的渠道把用户填的目标带进 targets[].to，
+      // 否则后端只能靠 last_chat_id_for 兜底（新账号必失败）。
+      const to = (pushTargets?.[o.id] ?? "").trim();
+      return to ? { channel: o.id, to } : { channel: o.id };
+    }),
   };
+}
+
+/** 后端 delivery.targets[].to → 表单「推送目标」回填。 */
+export function parsePushTargetsFromDelivery(delivery?: {
+  targets?: Array<{ channel: string; to?: string }>;
+}): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!Array.isArray(delivery?.targets)) return out;
+  for (const t of delivery.targets) {
+    const id = normalizePushChannelId(t.channel);
+    const to = (t.to ?? "").trim();
+    if (id && to && !out[id]) out[id] = to;
+  }
+  return out;
 }
 
 /** 后端 delivery.targets → 表单开关回填（兼容源 openclaw-weixin 与对话创建顶层 channel 形态）。 */
@@ -211,8 +252,10 @@ export interface CronDraft {
   timeoutSeconds: string;
   deliveryMode: "none" | "webhook" | "announce";
   deliveryTo: string;
-  /** 综合助手推送渠道（wecom/weixin/feishu 可选；空=不推送）。 */
+  /** 综合助手推送渠道（wecom/weixin/feishu/dingtalk/email 可选；空=不推送）。 */
   pushChannels: string[];
+  /** 各渠道的显式投递目标（钉钉 user:/group:、邮箱收件地址）；键为渠道 id。 */
+  pushTargets: Record<string, string>;
   failureAfter: string;
   failureTo: string;
   failureCooldown: string;
@@ -264,6 +307,7 @@ export function defaultDraft(): CronDraft {
     deliveryMode: "none",
     deliveryTo: "",
     pushChannels: [],
+    pushTargets: {},
     failureAfter: "",
     failureTo: "",
     failureCooldown: "",
@@ -301,6 +345,10 @@ export function draftFromJob(job: CronJob): CronDraft {
   // webhook 目标单独保留在 deliveryTo，IM 渠道进 pushChannels。
   d.pushChannels = parsePushChannelsFromDelivery(
     job.delivery as { targets?: Array<{ channel: string }>; mode?: string; channel?: string } | undefined,
+  );
+  // 显式目标回填：钉钉 user:/group:、邮箱收件地址（留空表示走后端默认兜底）。
+  d.pushTargets = parsePushTargetsFromDelivery(
+    job.delivery as { targets?: Array<{ channel: string; to?: string }> } | undefined,
   );
   {
     const tgts = (job.delivery as { targets?: Array<{ channel: string; to?: string }> } | undefined)?.targets ?? [];
@@ -464,7 +512,7 @@ export function buildJob(d: CronDraft): CreateCronJob {
     },
     delivery: (() => {
       // 仅推送渠道（IM）：有选中走 announce + targets，无选中不下发 delivery。
-      const im = buildDeliveryFromPushChannels(d.pushChannels);
+      const im = buildDeliveryFromPushChannels(d.pushChannels, d.pushTargets);
       if (im.mode === "announce") {
         return { mode: "announce", targets: [...im.targets] } as CreateCronJob["delivery"];
       }
@@ -579,23 +627,29 @@ export function CronForm(props: {
     let cancelled = false;
     void (async () => {
       try {
-        const [status, weixin, feishu, wecom] = await Promise.all([
+        const [status, weixin, feishu, wecom, dingtalk, email] = await Promise.all([
           fetchChannelStatus().catch(() => null),
           fetchWeixinAccounts().catch(() => []),
           fetchFeishuAccounts().catch(() => []),
           fetchWecomAccounts().catch(() => []),
+          fetchDingtalkAccounts().catch(() => []),
+          fetchEmailBinding().catch(() => null),
         ]);
         if (cancelled) return;
         const next: PushBindingMap = {
           weixin: { bound: (weixin?.length ?? 0) > 0 },
           feishu: { bound: (feishu?.length ?? 0) > 0 },
           wecom: { bound: (wecom?.length ?? 0) > 0 },
+          dingtalk: { bound: (dingtalk?.length ?? 0) > 0 },
+          email: { bound: !!email },
         };
         // status 兜底：账号数为 0 但 status 顯示已連接時仍視為綁定，避免誤置灰。
         if (status) {
           if ((status.weixinAccounts ?? 0) > 0) next.weixin = { bound: true };
           if ((status.feishuAccounts ?? 0) > 0) next.feishu = { bound: true };
           if ((status.wecomAccounts ?? 0) > 0) next.wecom = { bound: true };
+          if ((status.dingtalkAccounts ?? 0) > 0) next.dingtalk = { bound: true };
+          if ((status.emailBindings ?? 0) > 0) next.email = { bound: true };
         }
         setPushBinding(next);
       } catch {
@@ -890,6 +944,31 @@ export function CronForm(props: {
                 受微信平台限制，单个监控任务推送间隔最低为 每{WEIXIN_MIN_MONITOR_INTERVAL_MINUTES}分钟一次，更高频请改用其他推送渠道。
               </p>
             )}
+            {/* 钉钉/邮箱没有可推导的默认收件人，必须允许用户显式填目标（写进 targets[].to）。 */}
+            {f.pushChannels
+              .map(normalizePushChannelId)
+              .filter((id, i, arr) => PUSH_TARGET_REQUIRED_CHANNELS[id] && arr.indexOf(id) === i)
+              .map((id) => {
+                const cfg = PUSH_TARGET_REQUIRED_CHANNELS[id];
+                const label = PUSH_CHANNEL_OPTIONS.find((o) => o.id === id)?.label ?? id;
+                return (
+                  <label className="cron-create__field cron-create__push-target" key={`push-target-${id}`}>
+                    <span className="cron-create__label">{label}推送目标</span>
+                    <input
+                      className="cron-create__input"
+                      value={f.pushTargets[id] ?? ""}
+                      placeholder={cfg.placeholder}
+                      onChange={(e) =>
+                        setF((prev) => ({
+                          ...prev,
+                          pushTargets: { ...prev.pushTargets, [id]: e.target.value },
+                        }))
+                      }
+                    />
+                    <span className="cron-create__push-hint">{cfg.hint}</span>
+                  </label>
+                );
+              })}
           </div>
 
           <div className="cron-create__field cron-create__field--schedule">

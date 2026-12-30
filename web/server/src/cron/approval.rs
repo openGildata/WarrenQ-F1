@@ -338,7 +338,7 @@ pub(super) fn prepare_cron_output_root(cwd: &Path, run_directory: &Path) -> std:
     Ok(())
 }
 
-fn requested_write_paths(params: &Value, cwd: &Path) -> Option<Vec<String>> {
+pub(crate) fn requested_write_paths(params: &Value, cwd: &Path) -> Option<Vec<String>> {
     let permissions = params.get("permissions")?;
     if requested_value(permissions, "network").is_some() {
         return None;

@@ -34,6 +34,7 @@ async fn multi_agent_v2_request_user_input_rejects_subagent_threads() {
         agent_path: None,
         agent_nickname: None,
         agent_role: None,
+        agent_title: None,
     });
     let turn = Arc::new(turn);
 

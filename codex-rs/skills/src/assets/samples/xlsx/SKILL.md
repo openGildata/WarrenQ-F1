@@ -45,6 +45,16 @@ again. **JSON with an `error` key instead of a `status` means nothing was recalc
 only that case exits non-zero — `errors_found` exits 0, so never treat a clean exit as a clean
 workbook.
 
+**Note on `scripts/office/validate.py`:** for xlsx-family files it performs **no XSD validation** — it prints `No XSD schema validation is performed for xlsx-family files...` and exits 0. That exit 0 is a skip, not a pass. For xlsx, verification is `recalc.py` (formula errors) plus the read-back checks above; do not report an xlsx as validated based on `office/validate.py` alone.
+
+**On Windows without LibreOffice** (no `soffice` on PATH — the common case on clean user
+machines), `recalc.py` cannot run at all. Do not conclude the formulas are broken; verify
+instead by injecting the Python-computed value into each formula cell's cached value
+(never overwrite the formula itself), set `workbook.calculation.fullCalcOnLoad = True` so
+Excel recomputes on open, then re-open with `data_only=True` and check the injected values
+and that no cell reads as a formula error. State plainly in your reply that values were
+injected rather than recalculated by LibreOffice.
+
 **A green recalc proves your formulas *evaluate*, not that they are *right*.** An off-by-one
 range or a reference to the wrong row yields a clean, error-free file with wrong numbers.
 Write 2–3 formulas first and check they pull the values you expect, before building out a grid.

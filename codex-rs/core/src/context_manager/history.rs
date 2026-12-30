@@ -43,6 +43,7 @@ use codex_history::RetainedContext;
 use codex_history::RetainedContextEntry;
 use codex_history::RetainedContextEvent;
 use codex_history::RetainedInputSource;
+use codex_history::SpilledOutputRef;
 use codex_prompts::render_model_instructions;
 use codex_protocol::DEFAULT_FUNCTION_NAMESPACE;
 use codex_protocol::items::TurnItem;
@@ -51,6 +52,7 @@ use codex_protocol::models::BaseInstructions;
 use codex_protocol::models::ContentItem;
 use codex_protocol::models::FunctionCallOutputBody;
 use codex_protocol::models::FunctionCallOutputContentItem;
+use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ImageDetail;
 use codex_protocol::models::ImageReference;
 use codex_protocol::models::ResponseItem;
@@ -86,6 +88,34 @@ static GUARDIAN_REVIEW_CONTEXT_REVISION: AtomicU64 = AtomicU64::new(/*v*/ 1);
 
 fn next_guardian_review_context_revision() -> u64 {
     GUARDIAN_REVIEW_CONTEXT_REVISION.fetch_add(/*val*/ 1, Ordering::Relaxed)
+}
+
+fn append_spilled_output_trailer(
+    output: &mut FunctionCallOutputPayload,
+    spilled: &SpilledOutputRef,
+) {
+    let trailer = spilled.trailer();
+    match &mut output.body {
+        FunctionCallOutputBody::Text(text) => {
+            if !text.contains(&spilled.output_id) {
+                text.push_str("\n\n");
+                text.push_str(&trailer);
+            }
+        }
+        FunctionCallOutputBody::ContentItems(items) => {
+            let already_present = items.iter().any(|item| match item {
+                FunctionCallOutputContentItem::InputText { text } => {
+                    text.contains(&spilled.output_id)
+                }
+                FunctionCallOutputContentItem::InputImage { .. }
+                | FunctionCallOutputContentItem::InputAudio { .. }
+                | FunctionCallOutputContentItem::EncryptedContent { .. } => false,
+            });
+            if !already_present {
+                items.push(FunctionCallOutputContentItem::InputText { text: trailer });
+            }
+        }
+    }
 }
 
 /// Transcript of thread history
@@ -574,6 +604,11 @@ impl ContextManager {
                 .map(TruncationPolicy::Tokens)
                 .unwrap_or_else(|| with_serialization_allowance(policy));
             truncate_function_output_payload(output, policy, estimate_audio_token_count);
+            if let Some(spilled_output) =
+                metadata.and_then(|metadata| metadata.spilled_output.clone())
+            {
+                append_spilled_output_trailer(output, &spilled_output);
+            }
         }
         if let Some(review_history) = &mut self.review_history
             && !is_guardian_context_message(item)

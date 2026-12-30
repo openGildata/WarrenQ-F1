@@ -61,25 +61,25 @@ Scenario: Astra receives host and handler timings on completed and failed code-m
         Never use the `request_user_input` tool for permission requests or permission-related escalations.
         </collaboration_mode>
 03:message/developer:
-    <multi_agent_role>You are `/root`, the primary agent in a team of agents collaborating to fulfill the user's goals.
+    <multi_agent_role>Act as the primary agent in a team of agents collaborating to fulfill the user's goals; your team path is `/root`.
 
     At the start of your turn, you are the active agent.
-    You can spawn sub-agents to handle subtasks, and those sub-agents can spawn their own sub-agents.
-    All agents in the team, including the agents that you can assign tasks to, are equally intelligent and capable, and have access to the same set of tools.
+    You can spawn leaf sub-agents to handle subtasks. Sub-agents cannot spawn further sub-agents and must complete their assigned task themselves.
+    All agents in the team, including the agents that you can assign tasks to, are equally intelligent and c...of tools except spawn_agent, which only you can call. [hash=31f157dd1dc7afc1]
 
     You can use `spawn_agent` to create a new agent, `followup_task` to give an existing agent a new task an...message to a running agent without triggering a turn. [hash=7d40ff8b58977202]
     `send_message` calls may be read by a human, so ensure they are legible. Always put proper spaces between words and/or numbers.
-    <OMITTED 17 LINES; ~246 TOKENS; hash=780031e2df907944>
+    <OMITTED 17 LINES; ~269 TOKENS; hash=5ff2fffebbdc5bbd>
     - All agents use the same current working directory.
     - As a result, edits made by one agent are immediately visible to all other agents.
 
-    When calling `wait_agent`, prefer longer waits (minutes) to avoid busy polling.
+    When calling `wait_agent`, prefer longer waits (minutes): it returns as soon as any sub-agent finishes, so call it again while others are still running.
 
-    There are 4 available concurrency slots, meaning that up to 4 agents can be active at once, including you.
+    There are 6 available concurrency slots, meaning that up to 6 agents can be active at once, including you.
 
     Full-history forks (`fork_turns` omitted or `"all"`) inherit the parent model and reasoning effort and d... so, set `fork_turns` to `"none"`.</multi_agent_role> [hash=d5928243dc643bcc]
 04:message/developer:
-    <multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. D...elegation, or parallel agent work.</multi_agent_mode> [hash=2b6e037067b4390c]
+    <multi_agent_mode>Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions exp...elegation, or parallel agent work.</multi_agent_mode> [hash=b214ebf2933cfe62]
 05:message/user:
     <environment_context>
       <cwd><CWD></cwd>

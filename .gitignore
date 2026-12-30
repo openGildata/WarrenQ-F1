@@ -118,6 +118,8 @@ __pycache__/
 src-tauri/target/
 # sidecar 二进制由 web-build-tauri.bat 从 release 目录硬链接/复制，不入库
 src-tauri/binaries/
+# Bundled portable PowerShell, staged at build time by scripts/stage-bundled-pwsh.ps1
+src-tauri/tools/
 
 # Rust launcher 构建产物（web/launcher/target 下 exe/pdb/指纹等，不入库）
 web/launcher/target/
@@ -151,3 +153,7 @@ web-feishu-accounts.json
 web-wecom-accounts.json
 # 桌面壳截图粘贴临时目录（<工作区>/.agent/tmp/paste-<日期>/，壳不自动清理）
 .agent/tmp/
+
+# 本地开发节点地图与根说明，不入库（仅根目录，不影响子目录 AGENTS.md）
+/agents/
+/AGENTS.md

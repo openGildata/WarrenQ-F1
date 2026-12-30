@@ -1,7 +1,23 @@
+from __future__ import annotations
+
 import json
 import sys
 
-from pypdf import PdfReader
+PdfReader = None
+
+
+def _import_pypdf():
+    global PdfReader
+    if PdfReader is None:
+        try:
+            from pypdf import PdfReader as _PdfReader
+        except ImportError as exc:
+            raise SystemExit(
+                "pypdf is required but not installed. Install it with: "
+                "python -m pip install pypdf"
+            ) from exc
+        PdfReader = _PdfReader
+    return PdfReader
 
 
 
@@ -45,7 +61,7 @@ def make_field_dict(field, field_id):
 
 
 def get_field_info(reader: PdfReader):
-    fields = reader.get_fields()
+    fields = reader.get_fields() or {}
 
     field_info_by_id = {}
     possible_radio_names = set()
@@ -108,6 +124,7 @@ def get_field_info(reader: PdfReader):
 
 
 def write_field_info(pdf_path: str, json_output_path: str):
+    _import_pypdf()
     reader = PdfReader(pdf_path)
     field_info = get_field_info(reader)
     with open(json_output_path, "w") as f:
@@ -116,6 +133,9 @@ def write_field_info(pdf_path: str, json_output_path: str):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] in ("-h", "--help"):
+        print("Usage: extract_form_field_info.py [input pdf] [output json]")
+        sys.exit(0)
     if len(sys.argv) != 3:
         print("Usage: extract_form_field_info.py [input pdf] [output json]")
         sys.exit(1)

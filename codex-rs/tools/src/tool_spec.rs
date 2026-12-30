@@ -102,7 +102,8 @@ fn normalize_web_search_preview_discriminator(tool_json: &mut Value) {
     let has_content_types = tool_json
         .get("search_content_types")
         .is_some_and(|value| !value.is_null());
-    if is_web_search && has_content_types
+    if is_web_search
+        && has_content_types
         && let Some(object) = tool_json.as_object_mut()
     {
         object.insert(

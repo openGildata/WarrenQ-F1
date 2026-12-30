@@ -2711,14 +2711,12 @@ async fn turn_start_ignores_deprecated_multi_agent_mode() -> Result<()> {
         .single_request()
         .message_input_texts("developer");
     assert!(developer_texts.iter().any(|text| {
-        text.contains(
-            "Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents",
-        )
+        text.contains("Proactive multi-agent delegation is active.")
     }));
     assert!(
         !developer_texts
             .iter()
-            .any(|text| text.contains("Proactive multi-agent delegation is active."))
+            .any(|text| text.contains("Do not spawn sub-agents unless"))
     );
 
     Ok(())
@@ -2784,14 +2782,12 @@ async fn thread_start_ignores_deprecated_multi_agent_mode() -> Result<()> {
         .message_input_texts("developer");
     assert!(developer_texts.iter().any(|text| {
         text.contains(MULTI_AGENT_MODE_OPEN_TAG)
-            && text.contains(
-                "Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents",
-            )
+            && text.contains("Proactive multi-agent delegation is active.")
     }));
     assert!(
         !developer_texts
             .iter()
-            .any(|text| text.contains("Proactive multi-agent delegation is active."))
+            .any(|text| text.contains("Do not spawn sub-agents unless"))
     );
 
     Ok(())
@@ -4508,10 +4504,12 @@ async fn direct_input_to_multi_agent_v2_subagent_is_rejected(
     let spawn_args = serde_json::to_string(&json!({
         "message": CHILD_PROMPT,
         "task_name": "worker",
+        "title": "Worker task",
     }))?;
     let failed_spawn_args = serde_json::to_string(&json!({
         "message": CHILD_PROMPT,
         "task_name": "invalid-worker",
+        "title": "Invalid worker",
         "fork_turns": "0",
     }))?;
     let _parent_turn = responses::mount_sse_once_match(

@@ -43,6 +43,7 @@ impl Handler {
             ..
         } = invocation;
         let arguments = function_arguments(payload)?;
+        reject_leaf_management_call(&turn, "list_agents")?;
         let args: ListAgentsArgs = parse_arguments(&arguments)?;
         let agents = session
             .services

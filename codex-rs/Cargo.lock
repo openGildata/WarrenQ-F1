@@ -2127,6 +2127,7 @@ dependencies = [
  "codex-plugin",
  "codex-prompts",
  "codex-protocol",
+ "codex-python-exec-extension",
  "codex-queue-extension",
  "codex-rmcp-client",
  "codex-rollout",
@@ -3803,6 +3804,8 @@ dependencies = [
  "codex-protocol",
  "codex-tools",
  "codex-utils-io-log",
+ "codex-utils-output-truncation",
+ "codex-utils-process",
  "codex-utils-web-auth",
  "http 1.4.0",
  "pretty_assertions",
@@ -4377,6 +4380,20 @@ dependencies = [
  "ts-rs",
  "uuid",
  "wildmatch",
+]
+
+[[package]]
+name = "codex-python-exec-extension"
+version = "0.0.0"
+dependencies = [
+ "codex-core",
+ "codex-extension-api",
+ "codex-extension-items",
+ "codex-protocol",
+ "codex-tools",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

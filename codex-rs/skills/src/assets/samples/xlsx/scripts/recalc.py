@@ -26,10 +26,14 @@ import zipfile
 from pathlib import Path
 from xml.parsers import expat
 
-from office.soffice import get_soffice_env, run_soffice
+from office.soffice import find_soffice, get_soffice_env, run_soffice
 
 MACRO_FILENAME = "Module1.xba"
-SOFFICE_MISSING = "soffice not found on PATH; LibreOffice is required to recalculate"
+SOFFICE_MISSING = (
+    "LibreOffice (soffice) not found on PATH or in the standard Windows "
+    "install location (Program Files\\LibreOffice\\program); LibreOffice "
+    "is required to recalculate"
+)
 
 MAX_LOCATIONS = 100
 
@@ -180,7 +184,7 @@ def _recalc_with_profile(filename, abs_path, copy, timeout, profile_dir: Path):
     before = _stamp(copy)
 
     cmd = [
-        "soffice",
+        find_soffice(),
         "--headless",
         "--norestore",
         f"-env:UserInstallation={profile_url}",
@@ -864,6 +868,9 @@ def _write_values(path, copy_path):
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
+        print("Usage: python recalc.py <excel_file> [timeout_seconds] [--force]")
+        return
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     args = [a for a in sys.argv[1:] if a != "--force"]
     force = "--force" in sys.argv[1:]

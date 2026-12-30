@@ -1,14 +1,30 @@
 import json
 import sys
 
-from pypdf import PdfReader, PdfWriter
-
 from extract_form_field_info import get_field_info
+
+PdfReader = None
+PdfWriter = None
+
+
+def _import_pypdf():
+    global PdfReader, PdfWriter
+    if PdfReader is None:
+        try:
+            from pypdf import PdfReader as _PdfReader, PdfWriter as _PdfWriter
+        except ImportError as exc:
+            raise SystemExit(
+                "pypdf is required but not installed. Install it with: "
+                "python -m pip install pypdf"
+            ) from exc
+        PdfReader, PdfWriter = _PdfReader, _PdfWriter
+    return PdfReader, PdfWriter
 
 
 
 
 def fill_pdf_fields(input_pdf_path: str, fields_json_path: str, output_pdf_path: str):
+    _import_pypdf()
     with open(fields_json_path) as f:
         fields = json.load(f)
     fields_by_page = {}
@@ -72,6 +88,7 @@ def validation_error_for_field_value(field_info, field_value):
 
 
 def monkeypatch_pydpf_method():
+    _import_pypdf()
     from pypdf.generic import DictionaryObject
     from pypdf.constants import FieldDictionaryAttributes
 
@@ -88,6 +105,9 @@ def monkeypatch_pydpf_method():
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] in ("-h", "--help"):
+        print("Usage: fill_fillable_fields.py [input pdf] [field_values.json] [output pdf]")
+        sys.exit(0)
     if len(sys.argv) != 4:
         print("Usage: fill_fillable_fields.py [input pdf] [field_values.json] [output pdf]")
         sys.exit(1)

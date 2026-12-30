@@ -1129,7 +1129,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn live_thread_output_advances_updated_at_but_not_recency_at() {
+    async fn live_thread_output_advances_updated_at_and_recency_at_on_turn_complete() {
         let home = TempDir::new().expect("temp dir");
         let config = test_config(home.path());
         let runtime = codex_state::StateRuntime::init(
@@ -1225,7 +1225,8 @@ mod tests {
             .expect("sqlite metadata");
 
         assert!(completed.updated_at > after_turn_start.updated_at);
-        assert_eq!(completed.recency_at, after_turn_start.recency_at);
+        // Turn completion advances recency to the completion time.
+        assert!(completed.recency_at > after_turn_start.recency_at);
     }
 
     #[tokio::test]

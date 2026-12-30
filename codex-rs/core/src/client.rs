@@ -78,6 +78,7 @@ use codex_login::UnauthorizedRecovery;
 use codex_login::default_client::ClientRedirectPolicy;
 use codex_login::default_client::add_originator_header;
 use codex_login::default_client::create_client_for_route;
+use codex_models_manager::model_info::gildata_max_output_tokens_for_slug;
 use codex_otel::SessionTelemetry;
 use codex_otel::WEBSOCKET_CONTINUATION_COUNT_METRIC;
 use codex_otel::current_span_w3c_trace_context;
@@ -404,6 +405,7 @@ fn responses_request_properties_mismatch(
         stream_options: _,
         include: previous_include,
         service_tier: previous_service_tier,
+        max_output_tokens: previous_max_output_tokens,
         prompt_cache_key: previous_prompt_cache_key,
         text: previous_text,
         client_metadata: _,
@@ -421,6 +423,7 @@ fn responses_request_properties_mismatch(
         stream_options: _,
         include: current_include,
         service_tier: current_service_tier,
+        max_output_tokens: current_max_output_tokens,
         prompt_cache_key: current_prompt_cache_key,
         text: current_text,
         client_metadata: _,
@@ -447,6 +450,8 @@ fn responses_request_properties_mismatch(
         "include_changed"
     } else if previous_service_tier != current_service_tier {
         "service_tier_changed"
+    } else if previous_max_output_tokens != current_max_output_tokens {
+        "max_output_tokens_changed"
     } else if previous_prompt_cache_key != current_prompt_cache_key {
         "prompt_cache_key_changed"
     } else if previous_text != current_text {
@@ -1018,6 +1023,15 @@ impl ModelClient {
                 ) {
                     item.clear_encrypted_content();
                 }
+                // Inter-agent messages carry their body in an `encrypted_content`
+                // part that only OpenAI-backed gateways can read; everywhere else
+                // the part is dropped and the message would reach the model with a
+                // header and no task. Fold the body back into the visible text,
+                // then re-target the item as a plain user message: third-party
+                // gateways do not implement the `agent_message` item type and
+                // drop it wholesale (gildata lost both NEW_TASK and FINAL_ANSWER).
+                item.flatten_agent_message_encrypted_content();
+                item.agent_message_as_user_message();
                 if let ResponseItem::FunctionCall {
                     encrypted_function_args,
                     ..
@@ -1072,8 +1086,16 @@ impl ModelClient {
             }
         }
         let client_metadata = responses_metadata.client_metadata(include_internal);
+        // Gildata 网关模型按官方上限显式下发单轮输出上限（推理+正文）；
+        // 未知 slug 或非 Gildata provider 不下发，保持上游默认行为。
+        let max_output_tokens = if self.state.provider.info().is_gildata() {
+            gildata_max_output_tokens_for_slug(&model_info.slug)
+        } else {
+            None
+        };
         let request = ResponsesApiRequest {
             model: model_info.slug.clone(),
+            max_output_tokens,
             input,
             tools,
             tool_choice: "auto".to_string(),

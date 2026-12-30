@@ -40,15 +40,11 @@ pub fn is_comp_agent_token_bearer_stripped(path: &str) -> bool {
     crate::config::JyConfig::is_comp_agent_path(path)
 }
 
-pub async fn resolve_auth(
-    client: &reqwest::Client,
-    config: &JyConfig,
-) -> Option<ResolvedAuth> {
-    if let Some(session) =
-        tokio::task::spawn_blocking(codex_utils_web_auth::fetch_gildata_session)
-            .await
-            .ok()
-            .flatten()
+pub async fn resolve_auth(client: &reqwest::Client, config: &JyConfig) -> Option<ResolvedAuth> {
+    if let Some(session) = tokio::task::spawn_blocking(codex_utils_web_auth::fetch_gildata_session)
+        .await
+        .ok()
+        .flatten()
     {
         let token = session.token.trim().to_string();
         if !token.is_empty() {
@@ -67,8 +63,10 @@ pub async fn resolve_auth(
         });
     }
     if config.use_aksk_auth
-        && let (Some(client_id), Some(client_secret)) = (config.client_id.clone(), config.client_secret.clone())
-        && let Some(token) = fetch_aksk_token(client, &config.token_endpoint, &client_id, &client_secret).await
+        && let (Some(client_id), Some(client_secret)) =
+            (config.client_id.clone(), config.client_secret.clone())
+        && let Some(token) =
+            fetch_aksk_token(client, &config.token_endpoint, &client_id, &client_secret).await
     {
         return Some(ResolvedAuth {
             token,
@@ -134,10 +132,7 @@ async fn fetch_aksk_token(
 /// comp-agent 请求头用裸 token，WebSearch 保留 Bearer（源 1342/1348 行）。
 pub fn authorization_for_path(token: &str, path: &str) -> String {
     if is_comp_agent_token_bearer_stripped(path) {
-        token
-            .strip_prefix("Bearer ")
-            .unwrap_or(token)
-            .to_string()
+        token.strip_prefix("Bearer ").unwrap_or(token).to_string()
     } else {
         token.to_string()
     }

@@ -11,6 +11,7 @@
 //!         --> 127.0.0.1:21956/api/skills/* (市场 zip 安装/本地技能扫描/卸载，见 handlers/skills.rs)
 //!         --> 127.0.0.1:21956/api/cron/* (定时任务 CRUD/手动跑/运行日志/调度快照，见 cron/)
 //!         --> 127.0.0.1:21956/api/threads/{id}/title (首问超阈值时用当前模型生成标题，见 handlers/thread_title.rs)
+//!         --> 127.0.0.1:21956/api/share/* (对话分享截图：capability/jobs/image，见 handlers/share.rs)
 //!         --> 127.0.0.1:21956/api/media?path=<绝对路径>|url=<http(s)> (统一媒体直链：本地流式/远端透传，见 handlers/media.rs)
 //!         --> 127.0.0.1:21956/group1/{*rest} (默认图片/附件：转发到 gildata origin
 //!             同路径，GET/HEAD、免鉴权、流式响应，见 handlers/file_proxy.rs)
@@ -57,29 +58,36 @@ use tower_http::services::{ServeDir, ServeFile};
 use cron::{ensure_cron_mcp_upstream, mcp_cron_get, mcp_cron_post};
 use handlers::zd_login::{send_zd_login_sms, zd_login, ZdLoginService};
 use handlers::{
-    api_config, channel_webhook, channels_status, collect_feedback_logs, create_feishu_account,
-    create_job, create_mcp_server, create_model_provider, create_wecom_account, create_workspace,
-    cron_status, delete_feishu_account, delete_gildata_session, delete_job, delete_mcp_server,
-    delete_model_provider, delete_wecom_account, delete_weixin_account, delete_workspace,
-    file_proxy, generate_thread_title, get_expert_agents_md, get_job, get_mcp_server,
-    get_model_provider, gildata_model_status, healthz, install_expert, install_skill,
-    internal_gildata_token, list_channel_bindings, list_expert_categories, list_experts,
-    list_feishu_accounts, list_jobs, list_local_skills, list_mcp_servers, list_model_providers,
-    list_recent_experts, list_recent_files, list_runs, list_thread_ids, list_wecom_accounts,
-    list_weixin_accounts, list_workspaces, mark_expert_summoned, mcp_upstream_status, media_proxy,
-    open_skill_folder, refresh_mcp_servers, rpc_proxy_handler, run_job, save_gildata_session,
-    set_expert_enabled, skills::MAX_SKILL_ARCHIVE_BYTES, summon_expert, uninstall_expert,
-    uninstall_skill, update_job, update_mcp_server, update_model_provider, upload_feedback_log,
-    upstream_proxy, weixin_poll_qr, weixin_start_qr, weixin_verify_qr,
+    api_config, channel_webhook, channels_status, collect_feedback_logs, create_dingtalk_account,
+    create_feishu_account, create_job, create_mcp_server, create_model_provider, create_share_job,
+    create_wecom_account, create_workspace, cron_status, delete_dingtalk_account,
+    delete_email_binding, delete_feishu_account, delete_gildata_session, delete_job,
+    delete_mcp_server, delete_model_provider, delete_wecom_account, delete_weixin_account,
+    delete_workspace, file_proxy, generate_thread_title, get_channel_binding, get_email_binding,
+    get_email_config, get_expert_agents_md, get_job, get_mcp_server, get_model_provider,
+    get_share_image, get_share_job, gildata_model_status, healthz, install_expert, install_skill,
+    internal_gildata_token, list_channel_bindings, list_dingtalk_accounts, list_expert_categories,
+    list_experts, list_feishu_accounts, list_jobs, list_local_skills, list_mcp_servers,
+    list_model_providers, list_recent_experts, list_recent_files, list_runs, list_thread_ids,
+    list_wecom_accounts, list_weixin_accounts, list_workspaces, mark_expert_summoned,
+    mcp_upstream_status, media_proxy, open_skill_folder, refresh_mcp_servers, rpc_proxy_handler,
+    run_job, save_gildata_session, send_email_code, set_email_config, set_expert_enabled,
+    share_capability, skills::MAX_SKILL_ARCHIVE_BYTES, summon_expert, uninstall_expert,
+    uninstall_skill, update_channel_binding_cwd, update_job, update_mcp_server,
+    update_model_provider, upload_feedback_log, upstream_proxy, verify_email_binding,
+    weixin_poll_qr, weixin_start_qr, weixin_verify_qr,
 };
 use infra::{auth::AuthConfig, config::parse_args, state::AppState};
 use store::WorkspaceStore;
 
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    // 未显式设 `RUST_LOG` 时默认 `info`：原来 `from_default_env()` 在桌面壳（不传 RUST_LOG）
+    // 下只放 ERROR，`tracing::warn!` 一律被丢弃 —— 安装包里「Edge 后台截图失败，请重试」
+    // 这类故障在 `log/` 里查不到任何线索。显式设置 RUST_LOG 仍然优先。
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::fmt().with_env_filter(env_filter).init();
 
     // 进程级 rustls CryptoProvider：reqwest 走 ring（rustls-tls）、feishu-ws 走 aws-lc-rs，
     // 两者特性统一后 rustls 无法自动判定，`tokio-tungstenite` 的 `ClientConfig::builder()`
@@ -159,7 +167,17 @@ async fn main() {
     // 内存唯一真相源：登录写、登出清、重启即失效；cron 日历与 handlers 共用同一 Arc。
     let gildata_session: Arc<tokio::sync::RwLock<Option<infra::state::GildataSession>>> =
         Arc::new(tokio::sync::RwLock::new(None));
-    let titles = Arc::new(handlers::thread_title::TitleGenerator::default());
+    let titles = Arc::new(handlers::thread_title::TitleGenerator::new(
+        handlers::thread_title::TitleDeps {
+            http_client: http_client.clone(),
+            gildata_session: gildata_session.clone(),
+            gildata_ai_base_url: cfg.gildata_ai_base_url.clone(),
+            gildata_ai_auth_style: cfg.gildata_ai_auth_style.clone(),
+            gildata_base_url: cfg.gildata_base_url.clone(),
+            model_providers_file: cfg.model_providers_file.clone(),
+            codex_home: cfg.codex_home.clone(),
+        },
+    ));
     let cron_approvals = Arc::new(cron::approval::CronApprovalHub::default());
     let cron = cron::CronScheduler::new(
         cfg.cron_file.clone(),
@@ -210,6 +228,7 @@ async fn main() {
         internal_token: cfg.internal_token.clone(),
         io_log_enabled: cfg.io_log_enabled,
         titles,
+        share: Arc::new(handlers::share::ShareStore::new()),
     };
 
     // 内置 cron MCP：确保上游 `[mcp_servers.cron]` 指向本机 `/mcp/cron` 并热加载（隐藏，后台重试）。
@@ -272,6 +291,7 @@ async fn main() {
         .route("/readyz", get(healthz))
         .route("/api/config", get(api_config))
         .route("/rpc", get(rpc_proxy_handler))
+        .route("/rpc/documents/{workspace}/{thread}", get(handlers::documents::connect))
         .route("/api/workspaces", get(list_workspaces).post(create_workspace))
         .route("/api/workspaces/{id}", delete(delete_workspace))
         .route("/api/workspaces/{id}/files/recent", get(list_recent_files))
@@ -290,6 +310,8 @@ async fn main() {
         .route("/api/cron/approvals/{run_id}/{request_id}", post(handlers::cron::respond_approval))
         .route("/api/channels/status", get(channels_status))
         .route("/api/channels/bindings", get(list_channel_bindings))
+        .route("/api/channels/bindings/{chat_id}", get(get_channel_binding))
+        .route("/api/channels/bindings/{chat_id}/cwd", get(get_channel_binding).put(update_channel_binding_cwd))
         .route("/api/channels/webhook/{platform}", post(channel_webhook))
         .route("/api/channels/weixin/qrcode", post(weixin_start_qr))
         .route("/api/channels/weixin/qrcode/{session_key}", get(weixin_poll_qr))
@@ -300,6 +322,12 @@ async fn main() {
         .route("/api/channels/feishu/accounts/{account_id}", delete(delete_feishu_account))
         .route("/api/channels/wecom/accounts", get(list_wecom_accounts).post(create_wecom_account))
         .route("/api/channels/wecom/accounts/{account_id}", delete(delete_wecom_account))
+        .route("/api/channels/dingtalk/accounts", get(list_dingtalk_accounts).post(create_dingtalk_account))
+        .route("/api/channels/dingtalk/accounts/{account_id}", delete(delete_dingtalk_account))
+        .route("/api/channels/email/config", get(get_email_config).post(set_email_config))
+        .route("/api/channels/email/binding", get(get_email_binding).delete(delete_email_binding))
+        .route("/api/channels/email/code", post(send_email_code))
+        .route("/api/channels/email/verify", post(verify_email_binding))
         .route("/api/experts/categories", get(list_expert_categories))
         .route("/api/experts/list", get(list_experts))
         .route("/api/experts/recent", get(list_recent_experts))
@@ -325,6 +353,10 @@ async fn main() {
         .route("/api/gildata/session", post(save_gildata_session).delete(delete_gildata_session))
         .route("/internal/gildata/token", get(internal_gildata_token))
         .route("/api/threads/{id}/title", post(generate_thread_title))
+        .route("/api/share/capability", get(share_capability))
+        .route("/api/share/jobs", post(create_share_job))
+        .route("/api/share/jobs/{id}", get(get_share_job))
+        .route("/api/share/jobs/{id}/image", get(get_share_image))
         .route("/api/feedback/logs/collect", get(collect_feedback_logs))
         .route("/api/feedback/logs/upload", post(upload_feedback_log))
         .route("/api/upstream/{*rest}", get(upstream_proxy).post(upstream_proxy).put(upstream_proxy).patch(upstream_proxy).delete(upstream_proxy));

@@ -119,7 +119,7 @@ pub(crate) async fn pending_subagent_scenario(
                     let args = if v1 {
                         json!({"message": message, "fork_context": true})
                     } else {
-                        json!({"task_name": "worker", "message": message, "fork_turns": "none"})
+                        json!({"task_name": "worker", "title": "Worker task", "message": message, "fork_turns": "none"})
                     };
                     tool(SPAWN, namespace, "spawn_agent", args)
                 }

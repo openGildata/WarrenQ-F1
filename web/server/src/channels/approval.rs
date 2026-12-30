@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use tokio::sync::{RwLock, oneshot};
+use tokio::sync::{oneshot, RwLock};
 
 /// 单次审批等待超时（秒）：超时按拒绝处理，`turn` 继续。
 pub const APPROVAL_WAIT_SECS: u64 = 180;
@@ -59,10 +59,25 @@ pub fn is_approval_text(text: &str) -> bool {
     parse_approval_reply(text).is_some()
 }
 
-/// 一期仅人工处理这两类（`decision` 回包同形）；其余（权限/问答/elicitation/legacy）
-/// 仍走拒绝并提示去 `web/ui`，缺口显式列出不硬做。
+/// 一期仅人工处理这两类（`decision` 回包同形）；`permissions` 走工作区信任自动放行，
+/// 其余（问答/elicitation/legacy）仍走拒绝并提示去 `web/ui`，缺口显式列出不硬做。
 pub fn is_supported_approval_method(method: &str) -> bool {
     method == "item/commandExecution/requestApproval" || method == "item/fileChange/requestApproval"
+}
+
+/// 新版 `item/permissions/requestApproval` 是否可走工作区信任自动放行。
+/// `cwd` 内纯写请求直接返回 grant（与定时 `cron/approval` 同形），越界/含网/含读返回 `None`。
+pub fn trusted_grant_for_cwd(
+    params: &serde_json::Value,
+    cwd: &std::path::Path,
+) -> Option<serde_json::Value> {
+    let paths = crate::cron::approval::requested_write_paths(params, cwd)?;
+    Some(serde_json::json!({"permissions": {"fileSystem": {"write": paths}}, "scope": "turn"}))
+}
+
+/// 信任拒：与定时同形空授权（turn 继续走降级，不抛错中断）。
+pub fn deny_permissions_value() -> serde_json::Value {
+    crate::cron::approval::deny_permissions()
 }
 
 pub fn approval_label(method: &str) -> &str {

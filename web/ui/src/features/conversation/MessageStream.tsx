@@ -182,12 +182,24 @@ function ThinkingBubble({ m }: { m: ChatMsg }) {
 /** 钻取回调：`(子线程 id, 展示标题) => void`。由宿主（ChatView / 覆盖层）注入，本层不关心怎么打开。 */
 export type OpenChildHandler = (threadId: string, title: string) => void;
 
-function ToolBubble({ m, onOpenChild }: { m: ChatMsg; onOpenChild?: OpenChildHandler }) {
+function ToolBubble({
+  m,
+  onOpenChild,
+  rootThreadId,
+}: {
+  m: ChatMsg;
+  onOpenChild?: OpenChildHandler;
+  /** 主会话线程 id：钻取目标等于它时不渲染钻取按钮（子→主联系卡只展示）。 */
+  rootThreadId?: string | null;
+}) {
   const st = statusText(m.status);
   const failed = isFailedStatus(m.status);
   // 子代理可钻取：协议侧 `collabAgentToolCall.receiverThreadIds` / `subAgentActivity.agentThreadId`
   // 经 api/items.ts 落到 ChatMsg.linkThreadId。有 id 才渲染按钮，无 id（老记录/非协作工具）一字不多。
-  const childId = m.linkThreadId;
+  // 目标是主会话本身时不渲染：子→主的 send_message 卡 receiverThreadIds[0] 即主线程 id，
+  // 钻进去会把主会话当子层级嵌套进面包屑（items 层 subAgentActivity 已按 agentPath=/root 拦一遍，
+  // 这里按 threadId 再兜底 collabAgentToolCall 卡）。
+  const childId = m.linkThreadId && m.linkThreadId !== rootThreadId ? m.linkThreadId : undefined;
   const childTitle = m.linkTitle || m.title || childId || "";
   const bodyRef = useRef<HTMLPreElement | null>(null);
   // 工具流式输出同样内部跟随，失败默认展开方便定位。
@@ -265,17 +277,22 @@ export function MsgBubble({
   hideAll,
   footerExtra,
   onOpenChild,
+  rootThreadId,
   runAtMs,
+  onShare,
 }: {
   m: ChatMsg;
   running?: boolean;
   hideAll?: boolean;
   footerExtra?: ReactNode;
   onOpenChild?: OpenChildHandler;
+  /** 主会话线程 id，透传给 ToolBubble 拦截「子→主」钻取按钮。 */
+  rootThreadId?: string | null;
   runAtMs?: number;
+  onShare?: () => void;
 }) {
   if (m.role === "thinking") return <ThinkingBubble m={m} />;
-  if (m.role === "tool") return <ToolBubble m={m} onOpenChild={onOpenChild} />;
+  if (m.role === "tool") return <ToolBubble m={m} onOpenChild={onOpenChild} rootThreadId={rootThreadId} />;
   if (m.cronRun) {
     const { trigger, startedAtMs } = m.cronRun;
     return (
@@ -293,5 +310,5 @@ export function MsgBubble({
     return <div className="chat-page__sys">{m.text}</div>;
   }
   // 本轮产物卡片和运行时间挂到每轮最后一个 agent 的 footer 上。
-  return <MessageBubble m={m} running={running} hideAll={hideAll} footerExtra={footerExtra} runAtMs={runAtMs} />;
+  return <MessageBubble m={m} running={running} hideAll={hideAll} footerExtra={footerExtra} runAtMs={runAtMs} onShare={onShare} />;
 }

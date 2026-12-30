@@ -275,6 +275,75 @@ fn full_tool_slug_gets_complete_tool_surface() {
 }
 
 #[test]
+fn gildata_slugs_get_apply_patch_and_v2() {
+    for slug in [
+        "DeepSeek-V4.1-Flash",
+        "DeepSeek-V4-Pro",
+        "qwen3.8-flash",
+        "qwen3.8-max",
+        "gildata/DeepSeek-V4.1-Flash",
+    ] {
+        let model = model_info_from_slug(slug);
+
+        assert_eq!(
+            model.apply_patch_tool_type,
+            Some(
+                codex_protocol::openai_models::ApplyPatchToolType::Freeform
+            ),
+            "slug={slug}"
+        );
+        // 只补 apply_patch 并默认 V2：search / experimental tools 仍是 fallback 默认。
+        assert!(!model.supports_search_tool, "slug={slug}");
+        assert_eq!(
+            model.multi_agent_version,
+            Some(codex_protocol::protocol::MultiAgentVersion::V2),
+            "slug={slug}"
+        );
+        assert!(model.experimental_supported_tools.is_empty(), "slug={slug}");
+        // Stays honest fallback metadata and safe Direct mode.
+        assert!(model.used_fallback_model_metadata, "slug={slug}");
+        assert_eq!(model.tool_mode, None, "slug={slug}");
+        assert!(!model.use_responses_lite, "slug={slug}");
+    }
+}
+
+#[test]
+fn gildata_apply_patch_upgrade_fills_v2_only_when_unset() {
+    let mut model = model_info_from_slug("some-other-model");
+    assert_eq!(model.apply_patch_tool_type, None);
+    model.supports_search_tool = true;
+    model.multi_agent_version = Some(codex_protocol::protocol::MultiAgentVersion::V1);
+
+    let upgraded = with_gildata_apply_patch(model);
+
+    assert_eq!(
+        upgraded.apply_patch_tool_type,
+        Some(codex_protocol::openai_models::ApplyPatchToolType::Freeform)
+    );
+    assert!(upgraded.supports_search_tool);
+    assert_eq!(
+        upgraded.multi_agent_version,
+        Some(codex_protocol::protocol::MultiAgentVersion::V1)
+    );
+    assert!(upgraded.experimental_supported_tools.is_empty());
+    // 幂等：已有 apply_patch 时再次调用不改写。
+    assert_eq!(with_gildata_apply_patch(upgraded.clone()), upgraded);
+
+    // 未声明 multi_agent_version 时默认填 V2，且同样幂等。
+    let unset = model_info_from_slug("some-other-model");
+    assert_eq!(unset.multi_agent_version, None);
+    let upgraded_unset = with_gildata_apply_patch(unset);
+    assert_eq!(
+        upgraded_unset.multi_agent_version,
+        Some(codex_protocol::protocol::MultiAgentVersion::V2)
+    );
+    assert_eq!(
+        with_gildata_apply_patch(upgraded_unset.clone()),
+        upgraded_unset
+    );
+}
+
+#[test]
 fn model_context_window_override_clamps_to_max_context_window() {
     let mut model = model_info_from_slug("unknown-model");
     model.context_window = Some(273_000);
@@ -301,4 +370,33 @@ fn model_context_window_uses_model_value_without_override() {
     let updated = with_config_overrides(model.clone(), &config);
 
     assert_eq!(updated, model);
+}
+
+#[test]
+fn gildata_max_output_tokens_match_official_limits() {
+    // 官方上限：Qwen 131072（百炼文档）、DeepSeek 393216（官方 /models 元数据）。
+    assert_eq!(
+        gildata_max_output_tokens_for_slug("qwen3.8-flash"),
+        Some(131_072)
+    );
+    assert_eq!(
+        gildata_max_output_tokens_for_slug("qwen3.8-max"),
+        Some(131_072)
+    );
+    assert_eq!(
+        gildata_max_output_tokens_for_slug("DeepSeek-V4-Pro"),
+        Some(393_216)
+    );
+    assert_eq!(
+        gildata_max_output_tokens_for_slug("DeepSeek-V4.1-Flash"),
+        Some(393_216)
+    );
+    // 命名空间形式（model/list 的 `gildata/<slug>`）同样命中。
+    assert_eq!(
+        gildata_max_output_tokens_for_slug("gildata/DeepSeek-V4.1-Flash"),
+        Some(393_216)
+    );
+    // 未知 slug 不下发该参数。
+    assert_eq!(gildata_max_output_tokens_for_slug("gpt-5.4"), None);
+    assert_eq!(gildata_max_output_tokens_for_slug("unknown-model"), None);
 }

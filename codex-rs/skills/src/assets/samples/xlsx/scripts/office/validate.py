@@ -113,7 +113,7 @@ def main():
             _fail(f"{original_file} is not a file")
         if original_file.suffix.lower() not in OOXML_FAMILY:
             _fail(f"{original_file} must be one of: {', '.join(sorted(OOXML_FAMILY))}")
-        with tempfile.TemporaryDirectory() as scratch:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
             _unpack(original_file, Path(scratch))
 
     family = OOXML_FAMILY.get((original_file or path).suffix.lower())
@@ -129,7 +129,7 @@ def main():
     temp_dir_ctx = None
     if path.is_file() and path.suffix.lower() in OOXML_FAMILY:
         packed_file = path
-        temp_dir_ctx = tempfile.TemporaryDirectory()
+        temp_dir_ctx = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         unpacked_dir = Path(temp_dir_ctx.name)
         _unpack(path, unpacked_dir)
     else:

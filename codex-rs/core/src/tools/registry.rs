@@ -32,6 +32,7 @@ use codex_extension_api::ToolCallOutcome;
 use codex_extension_api::ToolPolicy;
 use codex_history::CodexHarnessMetadata;
 use codex_history::ResponseItemEnvelope;
+use codex_history::SpilledOutputRef;
 use codex_protocol::models::FunctionCallOutputPayload;
 use codex_protocol::models::ResponseInputItem;
 use codex_protocol::parse_command::ParsedCommand;
@@ -220,12 +221,25 @@ impl AnyToolResult {
             ..
         } = self;
         let history_truncation_token_limit = result.fallback_token_limit_override();
-        ResponseItemEnvelope {
-            item: result.to_response_item(&call_id, &payload).into(),
-            metadata: history_truncation_token_limit.map(|limit| CodexHarnessMetadata {
-                history_truncation_token_limit: Some(limit),
+        let spilled_output = result.spilled_output().map(|info| SpilledOutputRef {
+            output_id: info.output_id,
+            kind: info.kind,
+            tool: info.tool,
+            call_id: info.call_id,
+            bytes: info.bytes,
+            lines: info.lines,
+        });
+        let metadata = match (history_truncation_token_limit, spilled_output) {
+            (None, None) => None,
+            (limit, spilled) => Some(CodexHarnessMetadata {
+                history_truncation_token_limit: limit,
+                spilled_output: spilled,
                 ..Default::default()
             }),
+        };
+        ResponseItemEnvelope {
+            item: result.to_response_item(&call_id, &payload).into(),
+            metadata,
         }
     }
 

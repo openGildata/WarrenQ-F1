@@ -26,7 +26,7 @@ async fn idle_mail_survives_eviction_and_preserves_followup_order() -> Result<()
         FIRST_PROMPT,
         "first-call",
         "spawn_agent",
-        json!({ "message": FIRST_TASK, "task_name": "first", "fork_turns": "none" }),
+        json!({ "message": FIRST_TASK, "task_name": "first", "title": "First task", "fork_turns": "none" }),
     )
     .await;
     mount_completed_worker(&server, FIRST_TASK, "first-call").await;
@@ -79,7 +79,7 @@ async fn idle_mail_survives_eviction_and_preserves_followup_order() -> Result<()
         "spawn while child is idle",
         "replacement-spawn",
         "spawn_agent",
-        json!({ "message": SECOND_TASK, "task_name": "replacement", "fork_turns": "none" }),
+        json!({ "message": SECOND_TASK, "task_name": "replacement", "title": "Replacement task", "fork_turns": "none" }),
     )
     .await;
     mount_completed_worker(&server, SECOND_TASK, "replacement-spawn").await;

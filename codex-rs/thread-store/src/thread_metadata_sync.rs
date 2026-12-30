@@ -185,9 +185,17 @@ impl ThreadMetadataSync {
         let affects_metadata = items
             .iter()
             .any(codex_state::rollout_item_affects_thread_metadata);
-        let advances_recency = items
-            .iter()
-            .any(|item| matches!(item, RolloutItem::EventMsg(EventMsg::TurnStarted(_))));
+        // `recency_at` is the list activity time: it advances when a turn starts
+        // and again when it completes (last-task-completed time). Resume-only
+        // writes such as settings checkpoints must not advance it.
+        let advances_recency = items.iter().any(|item| {
+            matches!(
+                item,
+                RolloutItem::EventMsg(
+                    EventMsg::TurnStarted(_) | EventMsg::TurnComplete(_)
+                )
+            )
+        });
         let mut update = if affects_metadata {
             self.observe_items(items)?
         } else {
@@ -471,6 +479,7 @@ mod tests {
     use codex_protocol::protocol::ThreadGoalUpdatedEvent;
     use codex_protocol::protocol::ThreadSettingsAppliedEvent;
     use codex_protocol::protocol::ThreadSettingsSnapshot;
+    use codex_protocol::protocol::TurnCompleteEvent;
     use codex_protocol::protocol::TurnStartedEvent;
     use codex_protocol::protocol::UserMessageEvent;
     use codex_protocol::user_input::UserInput;
@@ -722,6 +731,30 @@ mod tests {
                 },
             ))])
             .expect("turn start metadata update");
+
+        assert!(update.patch.updated_at.is_some());
+        assert!(update.patch.advance_recency_at.is_some());
+    }
+
+    #[test]
+    fn turn_complete_advances_recency_at() {
+        let thread_id = ThreadId::new();
+        let mut sync = resume_sync(thread_id, Vec::new());
+
+        let update = sync
+            .observe_appended_items(&[RolloutItem::EventMsg(EventMsg::TurnComplete(
+                TurnCompleteEvent {
+                    turn_id: "turn-1".to_string(),
+                    root_turn_id: None,
+                    started_at: None,
+                    last_agent_message: None,
+                    error: None,
+                    completed_at: None,
+                    duration_ms: None,
+                    time_to_first_token_ms: None,
+                },
+            ))])
+            .expect("turn complete metadata update");
 
         assert!(update.patch.updated_at.is_some());
         assert!(update.patch.advance_recency_at.is_some());

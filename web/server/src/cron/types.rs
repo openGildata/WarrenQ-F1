@@ -241,6 +241,10 @@ pub enum Payload {
 }
 
 /// 投递模式（旧项目 `CronDeliveryMode`）。
+///
+/// `Unknown` 必须保留并带 `#[serde(other)]`：手写/旧版本写入的未知值（例如
+/// `mode:"email"`）若让整条反序列化失败，会让整个 `web-cron.json` 解析失败，
+/// 随后任一写操作把空表覆盖回盘 → 全部定时任务永久丢失。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DeliveryMode {
@@ -251,6 +255,9 @@ pub enum DeliveryMode {
     Feishu,
     Wecom,
     Weixin,
+    /// 未知/不支持的取值（容错占位，不参与投递）。
+    #[serde(other)]
+    Unknown,
 }
 
 /// 单个投递目标（旧项目 `CronDeliveryTarget`）。

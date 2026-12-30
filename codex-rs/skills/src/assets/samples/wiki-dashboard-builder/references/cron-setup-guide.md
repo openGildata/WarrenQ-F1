@@ -1,6 +1,6 @@
 # Cron 定时任务配置指南
 
-> 使用 `cron` 工具配置定时任务的完整指南。
+> 使用 MCP 定时工具（`cron_create` / `cron_list` / `cron_get` / `cron_update` / `cron_delete` / `cron_runs` / `cron_run_now` / `cron_workspaces`）配置定时任务的完整指南。没有 shell 里的 `cron` CLI，不要执行 `cron run/list/remove/...`。
 
 ---
 
@@ -99,33 +99,37 @@
 
 ### 首次验证
 
-```bash
-# 1. 手动触发一次
-cron run <jobId>
+通过 MCP 工具执行，不要在 shell 里跑 `cron ...`：
+
+```text
+# 1. 手动触发一次：工具 cron_run_now，参数 {"id": "<jobId>"}
 
 # 2. 检查 HTML 文件
 确认动态字段已更新、静态内容完整
 
-# 3. 如有问题，删除重建
-cron remove <jobId>
+# 3. 如有问题，删除重建：工具 cron_delete，参数 {"id": "<jobId>"}
 ```
 
 ### 例行检查
 
 - 每次 cron 执行输出摘要
-- 如果有连续失败，用 `cron runs <jobId>` 查看历史
+- 如果有连续失败，用 MCP `cron_runs`（`{"id": "<jobId>"}`）查看历史
 - 错误日志记录到 `memory/YYYY-MM-DD.md`
 
 ---
 
-## 常用命令
+## 常用 MCP 工具
 
-| 操作 | 命令 |
+没有 shell `cron` CLI，以下均指 MCP 工具调用（参数为 JSON）：
+
+| 操作 | MCP 工具 |
 |------|------|
-| 列出所有 job | `cron list` |
-| 查看 job 详情 | `cron list` (看输出) |
-| 手动触发 | `cron run <jobId>` |
-| 查看执行历史 | `cron runs <jobId>` |
-| 暂停 | `cron update <jobId> --enabled false` |
-| 恢复 | `cron update <jobId> --enabled true` |
-| 删除 | `cron remove <jobId>` |
+| 确认工作区（多工作区不确定 `cwd` 时先调） | `cron_workspaces` |
+| 新建 job | `cron_create`（见上方 Job 配置模板） |
+| 列出所有 job | `cron_list` |
+| 查看 job 详情 | `cron_get` `{"id": "<jobId>"}` |
+| 手动触发 | `cron_run_now` `{"id": "<jobId>"}` |
+| 查看执行历史 | `cron_runs` `{"id": "<jobId>"}` |
+| 暂停 | `cron_update` `{"id": "<jobId>", "enabled": false}` |
+| 恢复 | `cron_update` `{"id": "<jobId>", "enabled": true}` |
+| 删除 | `cron_delete` `{"id": "<jobId>"}` |

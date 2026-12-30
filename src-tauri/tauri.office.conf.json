@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../web/office/dist/Addin/Office/": "Addin/Office/"
+    }
+  }
+}
