@@ -2,7 +2,7 @@
 rem Tauri desktop dev with live backend (web-dev equivalent inside shell window).
 rem Two cargo-run popups own the services (auto-rebuild, restart loops, logs);
 rem the shell itself is a pure window (no sidecars, never kills popup services).
-rem Run from repo root: web-dev-tauri.bat [dev]
+rem Run from repo root: web-dev-tauri.bat [dev|prod]
 rem NOTE: keep this file ASCII-only + CRLF.
 setlocal
 cd /d "%~dp0"
@@ -27,24 +27,43 @@ del /q "%LOG_DIR%\*" >nul 2>&1
 for /d %%D in ("%LOG_DIR%\*") do rmdir /s /q "%%D" >nul 2>&1
 
 echo === ai-data-agent Tauri dev (live backend) ===
-rem Double-click defaults to test (vite --mode test, reads .env.test). Plain dev: web-dev-tauri.bat dev.
+rem Double-click defaults to test (vite --mode test, reads .env.test). Plain dev: web-dev-tauri.bat dev. Prod gateways only: web-dev-tauri.bat prod.
+set GATEWAY_MODE=test
+if /i "%1"=="prod" set GATEWAY_MODE=prod
 if /i "%1"=="dev" (
   set CODEX_VITE_SCRIPT=dev
   echo MODE=dev
 ) else (
   set CODEX_VITE_SCRIPT=dev:test
-  echo MODE=test ^(vite --mode test, .env.test^)
+  if /i "%GATEWAY_MODE%"=="prod" (
+    echo MODE=prod-gateways ^(vite stays dev:test^)
+  ) else (
+    echo MODE=test ^(vite --mode test, .env.test^)
+  )
 )
-echo WEB_PORT=%WEB_PORT% UI_PORT=%UI_PORT% UPSTREAM_WS=%UPSTREAM_WS%
+echo WEB_PORT=%WEB_PORT% UI_PORT=%UI_PORT% UPSTREAM_WS=%UPSTREAM_WS% GATEWAY_MODE=%GATEWAY_MODE%
 rem gildata upstream defaults to test env (keeps pre-set system vars).
 rem Two gateways: GILDATA_AI_BASE_URL = model/JY gateway (apigwtest), GILDATA_BASE_URL = everything else.
+rem Prod mode: force prod gateways even over preset system vars (vite choice above unchanged).
+if /i "%GATEWAY_MODE%"=="prod" (
+  set GILDATA_BASE_URL=https://pure.warrenq.com/cloudtest
+  set GILDATA_FRONT_BASE_URL=https://ufe.gildata.com
+  set GILDATA_AI_BASE_URL=https://api.gildata.com/aidata-assistant-srv
+  set GILDATA_COMP_AGENT_BASE_URL=https://api.gildata.com/aidata-assistant-srv/comp-agent
+  set GILDATA_AI_AUTH_STYLE=raw
+  set GILDATA_LOGIN_ENV=production
+)
 if not defined GILDATA_BASE_URL set GILDATA_BASE_URL=https://warrenqf1test.gildata.com:8082/cloudtest
 if not defined GILDATA_FRONT_BASE_URL set GILDATA_FRONT_BASE_URL=https://warrenqf1test.gildata.com:8082
 if not defined GILDATA_AI_BASE_URL set GILDATA_AI_BASE_URL=http://apigwtest.gildata.com:30088/aidata-assistant-srv
 if not defined GILDATA_COMP_AGENT_BASE_URL set GILDATA_COMP_AGENT_BASE_URL=http://apigwtest.gildata.com:30088/aidata-assistant-srv/comp-agent
 if not defined GILDATA_AI_AUTH_STYLE set GILDATA_AI_AUTH_STYLE=raw
 echo GILDATA_BASE_URL=%GILDATA_BASE_URL%
+echo GILDATA_FRONT_BASE_URL=%GILDATA_FRONT_BASE_URL%
 echo GILDATA_AI_BASE_URL=%GILDATA_AI_BASE_URL%
+echo GILDATA_COMP_AGENT_BASE_URL=%GILDATA_COMP_AGENT_BASE_URL%
+echo GILDATA_AI_AUTH_STYLE=%GILDATA_AI_AUTH_STYLE%
+if defined GILDATA_LOGIN_ENV echo GILDATA_LOGIN_ENV=%GILDATA_LOGIN_ENV%
 rem Default Rust log level (keeps pre-set RUST_LOG; override with set RUST_LOG=...).
 if not defined RUST_LOG set RUST_LOG=info
 echo RUST_LOG=%RUST_LOG%
@@ -112,6 +131,36 @@ if not exist "codex-rs\target\debug\codex-windows-sandbox-setup.exe" (
   )
 )
 echo   helper ok.
+
+echo ensuring bundled pwsh for app-server (sandbox prefers it over the Store alias)...
+if not exist "src-tauri\tools\powershell\pwsh.exe" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stage-bundled-pwsh.ps1
+  if errorlevel 1 (
+    echo ERROR: stage bundled pwsh failed.
+    pause
+    exit /b 1
+  )
+)
+if exist "src-tauri\tools\powershell\pwsh.exe" set "CODEX_POWERSHELL_PATH=%CD%\src-tauri\tools\powershell\pwsh.exe"
+echo   bundled pwsh ok.
+
+echo ensuring bundled python for app-server...
+if not exist "src-tauri\tools\python\python.exe" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File scripts\stage-bundled-python.ps1
+  if errorlevel 1 (
+    echo ERROR: stage bundled python failed.
+    pause
+    exit /b 1
+  )
+)
+rem No real system python on PATH (store stub does not count) means point JY_PYTHON at the bundled interpreter and prepend it; SYSTEM means only append for uv reachability.
+powershell -NoProfile -Command "$c1 = Get-Command python -ErrorAction SilentlyContinue | Select-Object -First 1; $c2 = Get-Command python3 -ErrorAction SilentlyContinue | Select-Object -First 1; $srcs = @($c1.Source, $c2.Source) -ne $null; if ($srcs | Where-Object { $_ -notlike '*\Microsoft\WindowsApps\*' }) { 'SYSTEM' } else { 'BUNDLED' }" > "%TEMP%\wq-py-mode.txt"
+set "WQ_PY_MODE="
+for /f "usebackq delims=" %%I in ("%TEMP%\wq-py-mode.txt") do set "WQ_PY_MODE=%%I"
+if exist "src-tauri\tools\python\python.exe" if "%WQ_PY_MODE%"=="BUNDLED" if not defined JY_PYTHON set "JY_PYTHON=%CD%\src-tauri\tools\python\python.exe"
+if exist "src-tauri\tools\python\python.exe" if "%WQ_PY_MODE%"=="BUNDLED" set "PATH=%CD%\src-tauri\tools\python;%PATH%"
+if exist "src-tauri\tools\python\python.exe" if "%WQ_PY_MODE%"=="SYSTEM" set "PATH=%PATH%;%CD%\src-tauri\tools\python"
+echo   bundled python ok.
 
 echo [2b/6] ensuring tauri sidecar files for build-script check...
 set TAURI_BIN=src-tauri\binaries

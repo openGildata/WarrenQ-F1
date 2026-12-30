@@ -52,7 +52,8 @@ impl Sidecars {
         let install_log = install_log_dir();
         let _ = std::fs::create_dir_all(&install_log);
         let install_log_str = install_log.to_string_lossy().to_string();
-        let app_env: Vec<(&str, &str)> = vec![
+        let bundled_pwsh = resolve_bundled_pwsh();
+        let mut app_env: Vec<(&str, &str)> = vec![
             ("CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED", "1"),
             ("GILDATA_BASE_URL", cfg.gildata_base.as_str()),
             ("GILDATA_FRONT_BASE_URL", cfg.gildata_front.as_str()),
@@ -67,6 +68,56 @@ impl Sidecars {
             ("CODEX_WEB_SERVER_URL", web_server_url.as_str()),
             ("CODEX_LOG_DIR", install_log_str.as_str()),
         ];
+        // 内置便携 pwsh 7：显式告诉 app-server 侧去哪找真 pwsh（校验在
+        // `shell_detect::is_valid_bundled_powershell_path`，不合格不会被采用）。
+        // 只给 app-server（web-server 不跑模型命令），系统已装的真 pwsh 仍由发现链优先。
+        if let Some(pwsh_path) = bundled_pwsh.as_deref() {
+            log::info!("bundled pwsh: {pwsh_path}");
+            app_env.push(("CODEX_POWERSHELL_PATH", pwsh_path));
+        }
+        // 内置便携 Python：仅当 PATH 上没有真实系统 Python 且用户未显式设 JY_PYTHON 时，
+        // 才把内置解释器设为 JY_PYTHON 并前置 PATH（exec 里的 `python` 同步命中）；
+        // 有系统 Python 时只把内置目录追加到 PATH 尾部，让附带的 uv/uvx 可达，
+        // 系统解释器与 venv 始终优先。只给 app-server（web-server 不跑模型命令）。
+        let bundled_python_dir = resolve_bundled_python_dir();
+        let host_path = std::env::var("PATH").unwrap_or_default();
+        let jy_python_preset = std::env::var("JY_PYTHON")
+            .map(|v| !v.trim().is_empty())
+            .unwrap_or(false);
+        let has_system_python = path_has_system_python(&host_path);
+        let mut python_jy_value: Option<String> = None;
+        let mut python_path_value: Option<String> = None;
+        if let Some(dir) = bundled_python_dir {
+            let dir_str = dir.to_string_lossy().to_string();
+            if !jy_python_preset && !has_system_python {
+                python_jy_value = Some(dir.join("python.exe").to_string_lossy().to_string());
+                python_path_value = Some(if host_path.trim().is_empty() {
+                    dir_str.clone()
+                } else {
+                    format!("{dir_str};{host_path}")
+                });
+            } else if !path_contains_dir(&host_path, &dir_str) {
+                python_path_value = Some(if host_path.trim().is_empty() {
+                    dir_str.clone()
+                } else {
+                    format!("{host_path};{dir_str}")
+                });
+            }
+        }
+        if let Some(jy_python) = python_jy_value.as_deref() {
+            log::info!("bundled python (no system python): JY_PYTHON={jy_python}");
+            app_env.push(("JY_PYTHON", jy_python));
+        }
+        if let Some(path_value) = python_path_value.as_deref() {
+            if has_system_python || jy_python_preset {
+                log::info!(
+                    "bundled python dir appended to PATH (uv reachable, system python preferred)"
+                );
+            } else {
+                log::info!("bundled python dir prepended to PATH");
+            }
+            app_env.push(("PATH", path_value));
+        }
         // 屏蔽宿主机的 ChatGPT tokens（`%USERPROFILE%\.codex\auth.json`）：渠道/定时等无 `modelProvider`
         // 的 headless `thread/start` 会落到内建 OpenAI provider，进而触发第一方 workspace routing
         // 探测（`GET {chatgpt_base_url}/wham/accounts/check`）；该探测硬 15s 无降级，内网不可达时
@@ -117,10 +168,13 @@ impl Sidecars {
             // 统一 IO 日志默认记录（CODEX_IO_LOG=1），显式 0 才关。
             // 运行日志目录透传：安装包默认落 `<安装目录>/log/`，见 `install_log_dir`。
             &[
-                // web-server 只发通用网关族（登录/技能/专家/terminalWQ/图片），
-                // 模型与 JY 请求都在 app-server 进程内，AI 基址不必下发到这里。
+                // web-server 发通用网关族（登录/技能/专家/terminalWQ/图片）；
+                // 模型主请求与 JY 工具在 app-server 进程内，另 AI 基址下发给 web-server 仅供
+                // 标题生成的一次直连调用（与 app-server 同一 AI 基址，否则打错网关必失败降级）。
                 ("GILDATA_BASE_URL", cfg.gildata_base.as_str()),
                 ("GILDATA_FRONT_BASE_URL", cfg.gildata_front.as_str()),
+                ("GILDATA_AI_BASE_URL", cfg.gildata_ai.as_str()),
+                ("GILDATA_AI_AUTH_STYLE", cfg.gildata_ai_auth_style.as_str()),
                 // 终端登录第一步签发方（zd_login）：必须与 BASE 成对，否则跨对 401。
                 ("GILDATA_LOGIN_ENV", cfg.gildata_login_env.as_str()),
                 ("CODEX_IO_LOG", io_log_val),
@@ -629,6 +683,92 @@ pub fn exe_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// 定位安装包内置便携 pwsh 7（`tools/powershell/pwsh.exe`），供注入 app-server 的
+/// `CODEX_POWERSHELL_PATH`。商店版 pwsh 是 0 字节执行别名，受限令牌沙箱起不来，
+/// 回退链上缺真 pwsh 时只能落系统 5.1；内置便携版让沙箱直接命中 7 代。
+/// 顺序：exe 同目录（安装包 resources 落点）→ 仓库 `src-tauri/tools/`（dev 已 staging 时）。
+/// 已有人工设置的 `CODEX_POWERSHELL_PATH` 且文件存在时尊重它，不覆盖。
+pub fn resolve_bundled_pwsh() -> Option<String> {
+    if let Ok(existing) = std::env::var("CODEX_POWERSHELL_PATH") {
+        if !existing.trim().is_empty() && Path::new(&existing).is_file() {
+            return Some(existing);
+        }
+    }
+    let mut candidates = vec![exe_dir().join("tools").join("powershell").join("pwsh.exe")];
+    if let Some(root) = repo_root() {
+        candidates.push(
+            root.join("src-tauri")
+                .join("tools")
+                .join("powershell")
+                .join("pwsh.exe"),
+        );
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+fn bundled_python_candidate_from_dir(dir: &Path) -> PathBuf {
+    dir.join("tools").join("python").join("python.exe")
+}
+
+/// 定位安装包内置便携 Python（`tools/python/python.exe`，官方 embeddable + 预装办公依赖）。
+/// 顺序与 `resolve_bundled_pwsh` 同口径：exe 同目录 → 仓库 `src-tauri/tools/`。
+pub fn resolve_bundled_python_dir() -> Option<PathBuf> {
+    let mut candidates = vec![bundled_python_candidate_from_dir(&exe_dir())];
+    if let Some(root) = repo_root() {
+        candidates.push(bundled_python_candidate_from_dir(&root.join("src-tauri")));
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+}
+
+/// PATH 段是否落在 `Microsoft\WindowsApps` 商店别名目录（其下 python.exe 是 0 字节桩，不算系统 Python）。
+fn is_windows_apps_segment(segment: &str) -> bool {
+    let parts: Vec<String> = segment
+        .trim_matches('"')
+        .split(['\\', '/'])
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    parts
+        .windows(2)
+        .any(|pair| pair[0] == "microsoft" && pair[1] == "windowsapps")
+}
+
+/// PATH 上是否存在真实系统 Python（非别名段的非空 python.exe/python3.exe）。
+/// 存在则系统优先（venv/conda/既有安装不动），不存在才由内置便携版兜底。
+pub fn path_has_system_python(path_value: &str) -> bool {
+    for segment in path_value.split(';') {
+        let segment = segment.trim().trim_matches('"');
+        if segment.is_empty() || is_windows_apps_segment(segment) {
+            continue;
+        }
+        for name in ["python.exe", "python3.exe"] {
+            let candidate = Path::new(segment).join(name);
+            if std::fs::metadata(&candidate)
+                .map(|m| m.is_file() && m.len() > 0)
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn path_contains_dir(path_value: &str, dir: &str) -> bool {
+    path_value.split(';').any(|segment| {
+        segment
+            .trim()
+            .trim_matches('"')
+            .eq_ignore_ascii_case(dir.trim())
+    })
+}
+
 /// 安装目录 `log/`：`web-build-tauri` 产物的默认运行日志目录。
 ///
 /// 外壳控制台日志（tauri-plugin-log `Folder` target）与子进程文件日志
@@ -792,7 +932,10 @@ fn plain_path(p: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod daily_log_tests {
-    use super::{desktop_log_file_name, local_date_string};
+    use super::{
+        bundled_python_candidate_from_dir, desktop_log_file_name, local_date_string,
+        path_has_system_python,
+    };
 
     #[test]
     fn desktop_name_is_dated() {
@@ -806,5 +949,32 @@ mod daily_log_tests {
         let text = String::from_utf8_lossy(&broken);
         assert!(text.contains("中"));
         assert!(text.contains("\u{fffd}"));
+    }
+
+    #[test]
+    fn system_python_detection_skips_store_stubs() {
+        // 商店别名段里的桩不算系统 Python（干净机应走内置兜底）。
+        assert!(!path_has_system_python(
+            r"C:\Users\x\AppData\Local\Microsoft\WindowsApps;C:\Windows\System32"
+        ));
+        assert!(!path_has_system_python(""));
+        // 真目录里的非空 python.exe 算系统 Python（系统优先，不注入 JY_PYTHON）。
+        let dir = std::env::temp_dir().join("wq-py-probe-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let exe = dir.join("python.exe");
+        let _ = std::fs::write(&exe, b"MZ-real-interpreter");
+        assert!(path_has_system_python(&dir.to_string_lossy()));
+        let _ = std::fs::remove_file(&exe);
+        assert!(!path_has_system_python(&dir.to_string_lossy()));
+        let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn bundled_python_candidate_is_under_tools_python() {
+        let candidate = bundled_python_candidate_from_dir(std::path::Path::new(r"C:\app"));
+        assert_eq!(
+            candidate,
+            std::path::Path::new(r"C:\app\tools\python\python.exe").to_path_buf()
+        );
     }
 }

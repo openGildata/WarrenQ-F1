@@ -1,6 +1,6 @@
 [package]
 name = "warrenq-desktop"
-version = "0.1.0"
+version = "1.1.15"
 edition = "2021"
 license = "Apache-2.0"
 description = "Tauri desktop shell for WarrenQ F1 (wraps codex-app-server + codex-web-server as sidecars)"
