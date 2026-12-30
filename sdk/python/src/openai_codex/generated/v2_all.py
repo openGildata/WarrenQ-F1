@@ -5560,6 +5560,13 @@ class SubAgentActivityThreadItem(BaseModel):
     )
     agent_path: Annotated[str, Field(alias="agentPath")]
     agent_thread_id: Annotated[str, Field(alias="agentThreadId")]
+    agent_title: Annotated[
+        str | None,
+        Field(
+            alias="agentTitle",
+            description="User-facing short task title supplied at spawn; absent from older records.",
+        ),
+    ] = None
     id: str
     kind: SubAgentActivityKind
     model: Annotated[
@@ -10000,6 +10007,12 @@ class ThreadSpawn(BaseModel):
     agent_nickname: str | None = None
     agent_path: AgentPath | None = None
     agent_role: str | None = None
+    agent_title: Annotated[
+        str | None,
+        Field(
+            description="User-facing short task title supplied at spawn; absent from older records."
+        ),
+    ] = None
     depth: int
     parent_thread_id: ThreadId
 

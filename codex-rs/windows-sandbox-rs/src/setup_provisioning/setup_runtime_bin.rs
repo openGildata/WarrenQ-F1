@@ -33,7 +33,10 @@ pub(super) fn ensure_codex_app_runtime_paths_readable(
     let runtime_paths = runtime_paths(
         local_app_data.clone(),
         std::env::var_os("USERPROFILE").map(PathBuf::from),
-    );
+    )
+    .into_iter()
+    .chain(bundled_tools_paths())
+    .collect::<Vec<_>>();
 
     for runtime_path in runtime_paths {
         if !std::fs::symlink_metadata(&runtime_path).is_ok_and(|metadata| {
@@ -184,6 +187,50 @@ fn ensure_runtime_tree_readable(
         }
     }
     Ok(())
+}
+
+/// WarrenQ 安装包内置便携工具目录（`<install>/tools/{powershell,python}`）：
+/// Elevated 沙箱以专用沙箱账户跑命令，账户读不到安装目录就执行不了内置 pwsh/python，
+/// 必须与上游 runtimes 同口径授予沙箱用户组 read/execute ACE。定位两条路：
+/// 桌面壳注入的 `CODEX_POWERSHELL_PATH`/`JY_PYTHON` 所在目录，或当前可执行文件同目录 `tools/`。
+/// 目录不存在时由调用方跳过，不报错（未打包安装的形态天然不入列）。
+fn bundled_tools_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    fn push_tools_root(paths: &mut Vec<PathBuf>, tools: &Path) {
+        paths.push(tools.join("powershell"));
+        paths.push(tools.join("python"));
+        paths.push(tools.to_path_buf());
+    }
+    if let Ok(value) = std::env::var("CODEX_POWERSHELL_PATH")
+        && let Some(dir) = Path::new(&value).parent()
+    {
+        paths.push(dir.to_path_buf());
+        if let Some(tools) = dir.parent()
+            && tools
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("tools"))
+        {
+            push_tools_root(&mut paths, tools);
+        }
+    }
+    if let Ok(value) = std::env::var("JY_PYTHON")
+        && let Some(dir) = Path::new(&value).parent()
+    {
+        paths.push(dir.to_path_buf());
+        if let Some(tools) = dir.parent()
+            && tools
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case("tools"))
+        {
+            push_tools_root(&mut paths, tools);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        push_tools_root(&mut paths, &dir.join("tools"));
+    }
+    paths
 }
 
 fn runtime_paths(local_app_data: Option<PathBuf>, user_profile: Option<PathBuf>) -> Vec<PathBuf> {

@@ -108,6 +108,66 @@ pub(crate) fn is_full_tool_slug(slug: &str) -> bool {
     FULL_TOOL_MODEL_SLUGS.contains(&base)
 }
 
+/// Gildata 网关模型（与 `app-server/src/model_catalog.rs` 的 GILDATA_MODELS 同步）。
+///
+/// 它们不在 bundled `models.json` 里，所以走本文件的 fallback 元数据；而 fallback
+/// 的 `apply_patch_tool_type` 是 `None`，core 只在 `is_some()` 时才注册 apply_patch
+/// （`core/src/tools/spec_plan.rs`）→ 模型只能拿 shell 写文件（PowerShell here-string，
+/// 长命令撞 CreateProcessAsUserW 206）。
+///
+/// 补 `apply_patch` 并默认走 V2 多智能体：`multi_agent_version` 未声明时设为
+/// `V2`；`supports_search_tool` / `experimental_supported_tools` 仍是 fallback
+/// 默认（这些工具类型网关未验证）。
+const GILDATA_APPLY_PATCH_SLUGS: &[&str] = &[
+    "qwen3.8-flash",
+    "qwen3.8-max",
+    "DeepSeek-V4-Pro",
+    "DeepSeek-V4.1-Flash",
+];
+
+pub(crate) fn is_gildata_apply_patch_slug(slug: &str) -> bool {
+    // Accept namespaced forms such as `gildata/DeepSeek-V4.1-Flash`.
+    let base = slug.rsplit('/').next().unwrap_or(slug);
+    GILDATA_APPLY_PATCH_SLUGS.contains(&base)
+}
+
+/// Gildata 网关模型的官方最大输出 token（单轮对话+推理的硬上限）。
+///
+/// - Qwen3.8-Flash / Qwen3.8-Max：131072（阿里云百炼官方文档「最大输出长度」）
+/// - DeepSeek-V4-Pro / DeepSeek-V4.1-Flash：393216（DeepSeek 官方 API 文档
+///   `GET /models` 的 `max_output_tokens` 字段）
+const GILDATA_MAX_OUTPUT_TOKENS: &[(&str, u64)] = &[
+    ("qwen3.8-flash", 131_072),
+    ("qwen3.8-max", 131_072),
+    ("DeepSeek-V4-Pro", 393_216),
+    ("DeepSeek-V4.1-Flash", 393_216),
+];
+
+/// 查 Gildata 模型官方最大输出 token；未知 slug 返回 `None`（不下发该参数，
+/// 由上游用自身默认值）。接受 `gildata/<slug>` 命名空间形式。
+pub fn gildata_max_output_tokens_for_slug(slug: &str) -> Option<u64> {
+    let base = slug.rsplit('/').next().unwrap_or(slug);
+    GILDATA_MAX_OUTPUT_TOKENS
+        .iter()
+        .find(|(known_slug, _limit)| *known_slug == base)
+        .map(|(_slug, limit)| *limit)
+}
+
+/// Give a Gildata descriptor the freeform `apply_patch` tool and the V2
+/// multi-agent default.
+///
+/// Both fields are only filled when still `None`, so a catalog entry that
+/// already advertises its own values keeps them.
+pub fn with_gildata_apply_patch(mut model: ModelInfo) -> ModelInfo {
+    if model.apply_patch_tool_type.is_none() {
+        model.apply_patch_tool_type = Some(ApplyPatchToolType::Freeform);
+    }
+    if model.multi_agent_version.is_none() {
+        model.multi_agent_version = Some(MultiAgentVersion::V2);
+    }
+    model
+}
+
 /// Upgrade a fallback (or metadata-poor catalog) descriptor to the full
 /// tool surface for a known third-party slug. Deliberately leaves
 /// `tool_mode` unset (Direct, safe for third-party models),
@@ -178,6 +238,9 @@ pub fn model_info_from_slug(slug: &str) -> ModelInfo {
     };
     if is_full_tool_slug(slug) {
         return upgrade_full_tool_model(model);
+    }
+    if is_gildata_apply_patch_slug(slug) {
+        return with_gildata_apply_patch(model);
     }
     model
 }

@@ -136,6 +136,36 @@ pub struct CodexHarnessMetadata {
     /// Sender context captured by the host when this task message was accepted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_user_messages: Option<Box<SenderUserMessages>>,
+
+    /// Full tool output spilled to the local store because the model-visible
+    /// preview was truncated. Host-only pointer; the payload itself is read
+    /// back through the view tool, scoped to the owning thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spilled_output: Option<SpilledOutputRef>,
+}
+
+/// Pointer to a spilled tool output kept beside the history item that
+/// references it.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+pub struct SpilledOutputRef {
+    pub output_id: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call_id: Option<String>,
+    pub bytes: u64,
+    pub lines: u64,
+}
+
+impl SpilledOutputRef {
+    /// Model-visible trailer appended after a truncated preview.
+    pub fn trailer(&self) -> String {
+        format!(
+            "⟦已落盘 outputId={} kind={} bytes={} lines={}，用 view_tool_output(outputId) 分页看，命令收尾用 mode=tail ⟧",
+            self.output_id, self.kind, self.bytes, self.lines
+        )
+    }
 }
 
 fn deserialize_mcp_attribution_checkpoint<'de, D>(

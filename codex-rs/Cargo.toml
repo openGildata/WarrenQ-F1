@@ -76,6 +76,7 @@ members = [
     "ext/skills",
     "ext/web-search",
     "ext/jy-financial-data",
+    "ext/python-exec",
     "external-agent-migration",
     "keyring-store",
     "file-search",
@@ -253,6 +254,7 @@ codex-message-history = { path = "message-history" }
 codex-memories-extension = { path = "ext/memories" }
 codex-web-search-extension = { path = "ext/web-search" }
 codex-jy-financial-data-extension = { path = "ext/jy-financial-data" }
+codex-python-exec-extension = { path = "ext/python-exec" }
 codex-memories-read = { path = "memories/read" }
 codex-memories-write = { path = "memories/write" }
 codex-mcp = { path = "codex-mcp" }

@@ -926,6 +926,9 @@ fn construct_model_info(
         // third-party slugs still need the full-tool upgrade here.
         if super::model_info::is_full_tool_slug(model.slug.as_str()) {
             super::model_info::upgrade_full_tool_model(model)
+        } else if super::model_info::is_gildata_apply_patch_slug(model.slug.as_str()) {
+            // Gildata 网关模型只补 apply_patch（理由见 model_info.rs 同名注释）。
+            super::model_info::with_gildata_apply_patch(model)
         } else {
             model
         }

@@ -192,7 +192,8 @@ impl JyConfig {
             return self.clone();
         }
         // AI 基址显式配置时：comp-agent 跟随 AI 基址，只有通用 base 接受桥接修正。
-        let comp_agent_base_url = if self.comp_agent_base_url_from_env || self.ai_base_url_from_env {
+        let comp_agent_base_url = if self.comp_agent_base_url_from_env || self.ai_base_url_from_env
+        {
             self.comp_agent_base_url.clone()
         } else {
             format!("{bridge_base}{COMP_AGENT_PATH_SUFFIX}")
@@ -302,7 +303,10 @@ mod tests {
             ],
             || {
                 let cfg = JyConfig::from_env();
-                assert_eq!(cfg.base_url, "https://test.webhome.in.gildata.com/cloudtest");
+                assert_eq!(
+                    cfg.base_url,
+                    "https://test.webhome.in.gildata.com/cloudtest"
+                );
                 assert_eq!(
                     cfg.comp_agent_base_url,
                     "https://test.webhome.in.gildata.com/cloudtest/assistant/v2/comp-agent"
@@ -413,7 +417,12 @@ mod tests {
     fn web_search_path_uses_base_url() {
         let cfg = JyConfig::from_env();
         let url = cfg.url_for_path("/nlptranserserver/v2/transfer/search");
-        assert!(url.is_none() || url.map(|u| u.contains("/nlptranserserver/")).unwrap_or(false));
+        assert!(
+            url.is_none()
+                || url
+                    .map(|u| u.contains("/nlptranserserver/"))
+                    .unwrap_or(false)
+        );
     }
 
     /// 回归（本次 401 根因）：app-server 侧没配 `GILDATA_BASE_URL` 时默认回退生产，
@@ -432,9 +441,8 @@ mod tests {
                 assert!(!cfg.base_url_from_env);
                 assert_eq!(cfg.base_url, super::PROD_BASE_URL);
 
-                let bridged = cfg.with_bridge_base(Some(
-                    "https://test.webhome.in.gildata.com/cloudtest/",
-                ));
+                let bridged =
+                    cfg.with_bridge_base(Some("https://test.webhome.in.gildata.com/cloudtest/"));
                 assert_eq!(
                     bridged.base_url,
                     "https://test.webhome.in.gildata.com/cloudtest"
@@ -443,7 +451,10 @@ mod tests {
                     bridged.comp_agent_base_url,
                     "https://test.webhome.in.gildata.com/cloudtest/assistant/v2/comp-agent"
                 );
-                assert!(bridged.insecure_tls, "test gateway must skip TLS verification");
+                assert!(
+                    bridged.insecure_tls,
+                    "test gateway must skip TLS verification"
+                );
             },
         );
     }
@@ -492,7 +503,10 @@ mod tests {
                     bridged.comp_agent_base_url,
                     "http://apigwtest.gildata.com:30088/aidata-assistant-srv/comp-agent"
                 );
-                assert!(bridged.insecure_tls, "apigwtest host must skip TLS verification");
+                assert!(
+                    bridged.insecure_tls,
+                    "apigwtest host must skip TLS verification"
+                );
             },
         );
     }
@@ -512,7 +526,8 @@ mod tests {
             ],
             || {
                 let cfg = JyConfig::from_env();
-                let bridged = cfg.with_bridge_base(Some("https://test.webhome.in.gildata.com/cloudtest"));
+                let bridged =
+                    cfg.with_bridge_base(Some("https://test.webhome.in.gildata.com/cloudtest"));
                 assert_eq!(bridged.base_url, super::PROD_BASE_URL);
                 assert_eq!(bridged.comp_agent_base_url, super::PROD_COMP_AGENT_BASE_URL);
             },
@@ -567,9 +582,8 @@ mod tests {
                     "http://apigwtest.gildata.com:30088/aidata-assistant-srv/comp-agent"
                 );
                 // 通用网关回调桥接（模拟 web-server 下发）不得改写 AI 派生的 comp-agent。
-                let bridged = cfg.with_bridge_base(Some(
-                    "https://warrenqf1test.gildata.com:8082/cloudtest",
-                ));
+                let bridged =
+                    cfg.with_bridge_base(Some("https://warrenqf1test.gildata.com:8082/cloudtest"));
                 assert_eq!(
                     bridged.comp_agent_base_url,
                     "http://apigwtest.gildata.com:30088/aidata-assistant-srv/comp-agent"
@@ -580,7 +594,9 @@ mod tests {
                     "https://warrenqf1test.gildata.com:8082/cloudtest"
                 );
                 assert_eq!(
-                    bridged.url_for_path("/nlptranserserver/v2/transfer/search").as_deref(),
+                    bridged
+                        .url_for_path("/nlptranserserver/v2/transfer/search")
+                        .as_deref(),
                     Some(
                         "https://warrenqf1test.gildata.com:8082/cloudtest/nlptranserserver/v2/transfer/search"
                     )
@@ -620,7 +636,10 @@ mod tests {
                 let cfg = JyConfig::from_env();
                 assert_eq!(cfg.comp_agent_base_url, "http://legacy.example/comp-agent");
                 let bridged = cfg.with_bridge_base(Some("https://other.example/cloudtest"));
-                assert_eq!(bridged.comp_agent_base_url, "http://legacy.example/comp-agent");
+                assert_eq!(
+                    bridged.comp_agent_base_url,
+                    "http://legacy.example/comp-agent"
+                );
             },
         );
     }

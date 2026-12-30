@@ -12,10 +12,13 @@
 //! - 基址真相源：显式 env > 桥接返回的同源基址 > 硬编码生产默认（`JyConfig::with_bridge_base`）。
 
 mod auth;
+mod coderun;
 mod config;
 mod defs;
+mod discipline;
 mod extension;
 mod output;
+mod table;
 mod tool;
 
 pub use config::JyConfig;

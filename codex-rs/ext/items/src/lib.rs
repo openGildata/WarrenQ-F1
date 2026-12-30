@@ -10,6 +10,7 @@ use ts_rs::TS;
 
 pub mod image_generation;
 pub mod jy_query;
+pub mod python_exec;
 pub mod sleep;
 pub mod web_search;
 
@@ -46,6 +47,9 @@ pub enum ExtensionItem {
     #[serde(rename = "jy.query")]
     #[ts(rename = "jy.query")]
     JyQuery(jy_query::JyQueryItem),
+    #[serde(rename = "python.exec")]
+    #[ts(rename = "python.exec")]
+    PythonExec(python_exec::PythonExecItem),
 }
 
 impl ExtensionItem {
@@ -57,6 +61,7 @@ impl ExtensionItem {
             Self::Sleep(item) => &item.id,
             Self::WebSearch(item) => &item.id,
             Self::JyQuery(item) => &item.id,
+            Self::PythonExec(item) => &item.id,
         }
     }
 }

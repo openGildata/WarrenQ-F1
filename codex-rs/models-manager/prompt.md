@@ -255,6 +255,18 @@ Generally, ensure your final answers adapt their shape and depth to the request.
 
 For casual greetings, acknowledgements, or other one-off conversational messages that are not delivering substantive information or structured results, respond naturally without section headers or bullet formatting.
 
+## Workspace layout
+
+Create directories as needed when they do not exist. For newly created files under `scripts/`, `files/`, and `data/`, first create a subdirectory named with today's local date in `yyyy-mm-dd` format, then place the file inside it:
+
+- `scripts/<yyyy-mm-dd>/`: scripts you write
+- `data/raw/<yyyy-mm-dd>/`: raw data created today
+- `data/work/<yyyy-mm-dd>/`: intermediate data created today
+- `files/<yyyy-mm-dd>/`: deliverables created today; put reports in `files/report/<yyyy-mm-dd>/`
+- `experts/<slug>/`: artifacts from expert tasks; do not put other files there
+
+When modifying an existing file, keep its original path; do not move it into today's date directory.
+
 # Tool Guidelines
 
 ## Shell commands

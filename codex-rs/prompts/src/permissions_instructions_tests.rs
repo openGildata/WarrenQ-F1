@@ -163,7 +163,7 @@ fn renders_sandbox_mode_text() {
             NetworkAccess::Restricted,
             ResolvedPermissionMessages::new(/*messages*/ None),
         ),
-        "Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `workspace-write`: The sandbox permits reading files, and editing files in `cwd` and `writable_roots`. Editing files in other directories requires approval. Network access is restricted."
+        "Filesystem sandboxing defines which files can be read or written. `sandbox_mode` is `workspace-write`: The sandbox permits reading files, and editing files in `cwd` and `writable_roots`. Editing files in other directories requires approval. Network access is restricted. System TEMP/TMP and uv's default cache are not writable in the sandboxed shell; on WinError 5, do not retry the same path — set TEMP/TMP/TMPDIR/UV_CACHE_DIR to a workspace temp directory or use python_executor."
     );
 
     assert_eq!(

@@ -16,6 +16,12 @@ pub(crate) struct JyOutput {
     text: String,
 }
 
+/// 给 core 历史截断用的 token 预算（见 `fallback_token_limit_override`）。
+///
+/// core 按 `TruncationPolicy::Tokens(limit)` 的 `byte_budget()` = `limit * 4` 字节裁，
+/// 6,000 → 24,000 字节，够 20,000 字节正文 + cacheId 提示行（约 400 字节）。
+pub const JY_OUTPUT_TOKEN_LIMIT: usize = 6_000;
+
 impl JyOutput {
     pub(crate) fn new(text: String) -> Self {
         Self { text }
@@ -33,6 +39,17 @@ impl ToolOutput for JyOutput {
 
     fn contains_external_context(&self) -> bool {
         true
+    }
+
+    /// 抬高 core 写历史时的截断天花板（per-output override）。
+    ///
+    /// core 默认按 `model_info.truncation_policy = bytes(10_000)`，再乘序列化余量
+    /// ×1.2 → **12,000 字节**，超了就从**中间**截（表头 + 尾行 + `…N chars truncated…`），
+    /// 模型读不出连续数据。JY 一次取数按 `PREVIEW_BYTE_BUDGET` = 20,000 字节自己收口，
+    /// 所以这里给 6,000 tokens（core 用 `TruncationPolicy::Tokens`，×4 字节/token
+    /// = 24,000 字节），既盖住 20,000 字节正文 + cacheId 提示行，也不放开无界。
+    fn fallback_token_limit_override(&self) -> Option<usize> {
+        Some(JY_OUTPUT_TOKEN_LIMIT)
     }
 
     fn to_response_item(&self, call_id: &str, _payload: &ToolPayload) -> ResponseInputItem {
@@ -54,7 +71,10 @@ pub fn abbreviate_en_name(name: &str) -> String {
     if trimmed.is_empty() {
         return String::new();
     }
-    let caps: String = trimmed.chars().filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit()).collect();
+    let caps: String = trimmed
+        .chars()
+        .filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        .collect();
     let base = if caps.len() >= 2 {
         caps
     } else {
@@ -64,8 +84,7 @@ pub fn abbreviate_en_name(name: &str) -> String {
             .take(4)
             .collect()
     };
-    base
-        .chars()
+    base.chars()
         .filter(char::is_ascii_alphanumeric)
         .collect::<String>()
         .to_ascii_lowercase()
@@ -153,6 +172,132 @@ pub fn insufficient_balance_text(tool_name: &str) -> String {
     )
 }
 
+/// 单行表转置（对齐源 `transposeSingleRowTable` 373-431 行）：仅一行数据时转成 字段/值 两列。
+/// 多行或非表格原样返回。
+pub fn transpose_single_row_table(markdown: &str) -> String {
+    let lines: Vec<&str> = markdown.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() < 3 {
+        return markdown.to_string();
+    }
+    let mut table_start: Option<usize> = None;
+    for (i, line) in lines.iter().enumerate() {
+        if line.trim_start().starts_with('|') {
+            table_start = Some(i);
+            break;
+        }
+    }
+    let ts = match table_start {
+        Some(v) => v,
+        None => return markdown.to_string(),
+    };
+    let sep = match lines.get(ts + 1) {
+        Some(v) => *v,
+        None => return markdown.to_string(),
+    };
+    let sep_ok = !sep.trim().is_empty()
+        && sep
+            .trim()
+            .chars()
+            .all(|c| c.is_whitespace() || c == '|' || c == ':' || c == '-');
+    if !sep_ok {
+        return markdown.to_string();
+    }
+    let mut table_end = ts + 1;
+    for i in (ts + 2)..lines.len() {
+        match lines.get(i) {
+            Some(line) if line.trim_start().starts_with('|') => table_end = i,
+            _ => break,
+        }
+    }
+    if table_end - ts - 1 != 1 {
+        return markdown.to_string();
+    }
+    let header_line = match lines.get(ts) {
+        Some(v) => *v,
+        None => return markdown.to_string(),
+    };
+    let value_line = match lines.get(ts + 2) {
+        Some(v) => *v,
+        None => return markdown.to_string(),
+    };
+    let headers = parse_table_cells(header_line);
+    let values = parse_table_cells(value_line);
+    if headers.is_empty() {
+        return markdown.to_string();
+    }
+    let mut col0 = 4usize;
+    for h in headers.iter() {
+        let w = h.chars().count();
+        if w > col0 {
+            col0 = w;
+        }
+    }
+    let mut col1 = 3usize;
+    for v in values.iter() {
+        let w = v.chars().count();
+        if w > col1 {
+            col1 = w;
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    out.push(format!(
+        "| {} | {} |",
+        pad_to("字段", col0),
+        pad_to("值", col1)
+    ));
+    out.push(format!("| {} | {} |", "-".repeat(col0), "-".repeat(col1)));
+    for (i, h) in headers.iter().enumerate() {
+        let v: &str = match values.get(i) {
+            Some(s) => s.as_str(),
+            None => "",
+        };
+        out.push(format!("| {} | {} |", pad_to(h, col0), pad_to(v, col1)));
+    }
+    let transposed = out.join("\n");
+    let mut parts: Vec<String> = Vec::new();
+    if ts > 0 {
+        let before = lines[..ts].join("\n");
+        if !before.trim().is_empty() {
+            parts.push(before);
+        }
+    }
+    parts.push(transposed);
+    if table_end + 1 < lines.len() {
+        let after = lines[table_end + 1..].join("\n");
+        if !after.trim().is_empty() {
+            parts.push(after);
+        }
+    }
+    parts.join("\n")
+}
+
+pub(crate) fn parse_table_cells(line: &str) -> Vec<String> {
+    let t = line.trim();
+    let t = match t.strip_prefix('|') {
+        Some(s) => s,
+        None => t,
+    };
+    let t = match t.strip_suffix('|') {
+        Some(s) => s,
+        None => t,
+    };
+    t.split('|').map(|c| c.trim().to_string()).collect()
+}
+
+fn pad_to(s: &str, w: usize) -> String {
+    let len = s.chars().count();
+    if len >= w {
+        s.to_string()
+    } else {
+        let mut out = String::with_capacity(s.len() + (w - len));
+        out.push_str(s);
+        for _ in 0..(w - len) {
+            out.push(' ');
+        }
+        out
+    }
+}
+
 /// 等价 `parseFinancialResponse`：输入已解析 JSON，输出模型文本。
 pub fn render_financial_response(parsed: &serde_json::Value, _tool_name: &str) -> String {
     let data_array = parsed
@@ -164,11 +309,17 @@ pub fn render_financial_response(parsed: &serde_json::Value, _tool_name: &str) -
     };
     let mut blocks: Vec<String> = Vec::new();
     for item in items {
-        let table = item
+        let raw_table = item
             .get("table_markdown")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("")
             .trim();
+        let transposed = if raw_table.is_empty() {
+            String::new()
+        } else {
+            transpose_single_row_table(raw_table)
+        };
+        let table = transposed.as_str();
         let is_no_data = table.is_empty() || table == "(无数据)";
         let card_desc = item
             .get("origin_data")
@@ -282,10 +433,25 @@ pub fn render_websearch_response(parsed: &serde_json::Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::JY_OUTPUT_TOKEN_LIMIT;
     use super::abbreviate_en_name;
     use super::is_insufficient_balance_response;
     use super::render_financial_response;
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn output_token_limit_covers_the_byte_budget() {
+        // core 按 TruncationPolicy::Tokens(limit) 的 byte_budget() = limit * 4 字节裁；
+        // 必须盖住 PREVIEW_BYTE_BUDGET(20,000) + cacheId 提示行（约 400 字节），
+        // 否则正文会被 core 从中间截断。
+        let core_ceiling_bytes = JY_OUTPUT_TOKEN_LIMIT * 4;
+        assert!(
+            core_ceiling_bytes >= crate::tool::PREVIEW_BYTE_BUDGET + 2_000,
+            "ceiling={core_ceiling_bytes} budget={}",
+            crate::tool::PREVIEW_BYTE_BUDGET
+        );
+        assert_eq!(JY_OUTPUT_TOKEN_LIMIT, 6_000);
+    }
 
     #[test]
     fn abbreviate_matches_source_rule() {
@@ -328,5 +494,20 @@ mod tests {
             render_financial_response(&v, "JY-FinQuery"),
             "(无数据返回)".to_string()
         );
+    }
+
+    #[test]
+    fn single_row_table_is_transposed() {
+        let md = "| 列1 | 列2 |\n|---|---|\n| 值1 | 值2 |";
+        let out = super::transpose_single_row_table(md);
+        assert!(out.contains("| 字段"), "missing header: {out}");
+        assert!(out.contains("列1"), "missing 列1: {out}");
+        assert!(out.contains("值1"), "missing 值1: {out}");
+    }
+
+    #[test]
+    fn multi_row_table_is_untouched() {
+        let md = "| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |";
+        assert_eq!(super::transpose_single_row_table(md), md.to_string());
     }
 }

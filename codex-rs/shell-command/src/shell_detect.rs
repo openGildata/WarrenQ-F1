@@ -315,9 +315,74 @@ const POWERSHELL_FALLBACK_PATHS: &[&str] =
 #[cfg(not(windows))]
 const POWERSHELL_FALLBACK_PATHS: &[&str] = &[];
 
+/// 桌面壳注入的内置（便携）pwsh 路径环境变量，与上游 Codex 桌面端同名同语义：
+/// 壳把安装包内嵌的 pwsh 7 绝对路径写入该变量，app-server 启动时读到并优先采用
+/// （校验见 `is_valid_bundled_powershell_path`），彻底摆脱商店别名回退到 5.1。
+pub const BUNDLED_POWERSHELL_ENV: &str = "CODEX_POWERSHELL_PATH";
+
+fn is_powershell_exe(path: &std::path::Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        name.eq_ignore_ascii_case("pwsh.exe") || name.eq_ignore_ascii_case("powershell.exe")
+    })
+}
+
+fn has_pe_mz_header(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 2];
+    file.read_exact(&mut header).is_ok() && &header == b"MZ"
+}
+
+fn is_local_disk_absolute_path(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::Component;
+        use std::path::Prefix;
+        path.is_absolute()
+            && matches!(
+                path.components().next(),
+                Some(Component::Prefix(prefix))
+                    if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+            )
+    }
+    #[cfg(not(windows))]
+    {
+        path.is_absolute()
+    }
+}
+
+/// 内置 pwsh 候选是否可信：本地磁盘绝对路径 + 真 exe 名 + 沙箱可启动（非商店别名/打包程序）
+/// + PE 镜像头合法。与上游 `is_desktop_powershell_path` + `is_windows_image` 同口径。
+pub fn is_valid_bundled_powershell_path(path: &std::path::Path) -> bool {
+    is_local_disk_absolute_path(path)
+        && is_powershell_exe(path)
+        && file_exists(path).is_some()
+        && is_sandbox_spawnable_shell_path(path)
+        && has_pe_mz_header(path)
+}
+
+/// 定位安装包内置 pwsh：优先桌面壳注入的环境变量，其次「当前可运行文件同目录
+/// `tools/powershell/pwsh.exe`」（无壳启动/外部常驻 app-server 时兜底）。
+pub fn bundled_powershell_candidate() -> Option<PathBuf> {
+    if let Ok(value) = std::env::var(BUNDLED_POWERSHELL_ENV) {
+        let candidate = PathBuf::from(value);
+        if is_valid_bundled_powershell_path(&candidate) {
+            return Some(candidate);
+        }
+    }
+    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let candidate = exe_dir.join("tools").join("powershell").join("pwsh.exe");
+    is_valid_bundled_powershell_path(&candidate).then_some(candidate)
+}
+
 fn get_powershell_shell() -> Option<DetectedShell> {
-    let shell_path =
-        get_shell_path(ShellType::PowerShell, "pwsh", PWSH_FALLBACK_PATHS).or_else(|| {
+    // 系统已装的真 pwsh（PATH 或标准安装位）优先；都没有时用安装包内置便携 pwsh，
+    // 最后才落系统自带 powershell.exe(5.1)。内置候选存在性已校验，不在此重复起进程。
+    let shell_path = get_shell_path(ShellType::PowerShell, "pwsh", PWSH_FALLBACK_PATHS)
+        .or_else(bundled_powershell_candidate)
+        .or_else(|| {
             get_shell_path(
                 ShellType::PowerShell,
                 "powershell",
@@ -345,6 +410,10 @@ pub fn fallback_powershell_shell_for_windows_sandbox(
 
     let shell_path = get_windows_sandbox_compatible_powershell_path("pwsh", PWSH_FALLBACK_PATHS)
         .or_else(|| {
+            bundled_powershell_candidate()
+                .filter(|path| is_windows_sandbox_compatible_powershell_path(path))
+        })
+        .or_else(|| {
             get_windows_sandbox_compatible_powershell_path("powershell", POWERSHELL_FALLBACK_PATHS)
         })?;
 
@@ -366,7 +435,7 @@ fn get_cmd_shell() -> Option<DetectedShell> {
 /// 在 PATH 与已知安装位置里找一个「沙箱内能真正 CreateProcess」的可执行文件。
 fn find_sandbox_spawnable_path(
     binary_names: &[&str],
-    fallback_paths: &[&str],
+    fallback_paths: &[PathBuf],
 ) -> Option<std::path::PathBuf> {
     for name in binary_names {
         if let Ok(paths) = which::which_all(name)
@@ -379,7 +448,6 @@ fn find_sandbox_spawnable_path(
     }
 
     for path in fallback_paths {
-        let path = std::path::Path::new(path);
         if is_sandbox_spawnable_shell_path(path)
             && let Some(path) = file_exists(path)
         {
@@ -395,7 +463,10 @@ fn find_sandbox_spawnable_path(
 /// `powershell.exe` 是 Windows PowerShell（≤5.1），`pwsh.exe` 是 PowerShell 7+。
 /// 只按文件名判断，不额外起进程探测版本，避免每条命令多一次 spawn。
 pub fn powershell_edition(shell_path: &std::path::Path) -> Option<&'static str> {
-    let name = shell_path.file_name()?.to_string_lossy().to_ascii_lowercase();
+    let name = shell_path
+        .file_name()?
+        .to_string_lossy()
+        .to_ascii_lowercase();
     match name.as_str() {
         "powershell.exe" => Some("Windows PowerShell 5.1"),
         "pwsh.exe" => Some("PowerShell 7+"),
@@ -435,21 +506,36 @@ pub fn sandbox_compatible_shell(shell: &DetectedShell) -> SandboxShellOutcome {
     }
 
     let requested = shell.shell_path.clone();
-    let (candidates, fallbacks): (&[&str], &[&str]) = match shell.shell_type {
-        ShellType::PowerShell => (
-            &["pwsh", "powershell"],
-            &[
-                r#"C:\Program Files\PowerShell\7\pwsh.exe"#,
-                r#"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"#,
-            ],
+    // PowerShell 的后备顺序：系统标准位 pwsh 7 → 安装包内置便携 pwsh → 系统 5.1。
+    // 内置候选只在文件真实存在且校验通过时入列，否则链路与改造前一致。
+    let powershell_fallbacks: Vec<PathBuf> = [
+        Some(PathBuf::from(r#"C:\Program Files\PowerShell\7\pwsh.exe"#)),
+        bundled_powershell_candidate(),
+        Some(PathBuf::from(
+            r#"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"#,
+        )),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let (candidates, fallbacks): (&[&str], Vec<PathBuf>) = match shell.shell_type {
+        // 只按 pwsh 名查 PATH：PATH 里的 powershell 恒为 5.1 家族，必须排在
+        // 回退表（系统标准位 pwsh 7 → 内置便携 pwsh → 系统 5.1）之后，
+        // 否则系统 5.1 会抢在内置 pwsh 之前被选中（实测踩过）。
+        ShellType::PowerShell => (&["pwsh"], powershell_fallbacks),
+        ShellType::Cmd => (
+            &["cmd"],
+            vec![PathBuf::from(r#"C:\Windows\System32\cmd.exe"#)],
         ),
-        ShellType::Cmd => (&["cmd"], &[r#"C:\Windows\System32\cmd.exe"#]),
-        ShellType::Bash => (&["bash"], &[r#"C:\Program Files\Git\bin\bash.exe"#]),
-        ShellType::Zsh => (&["zsh"], &[]),
-        ShellType::Sh => (&["sh"], &[]),
+        ShellType::Bash => (
+            &["bash"],
+            vec![PathBuf::from(r#"C:\Program Files\Git\bin\bash.exe"#)],
+        ),
+        ShellType::Zsh => (&["zsh"], Vec::new()),
+        ShellType::Sh => (&["sh"], Vec::new()),
     };
 
-    let Some(replacement_path) = find_sandbox_spawnable_path(candidates, fallbacks) else {
+    let Some(replacement_path) = find_sandbox_spawnable_path(candidates, &fallbacks) else {
         return SandboxShellOutcome::Unavailable {
             requested: requested.clone(),
             notice: format!(
@@ -468,6 +554,13 @@ pub fn sandbox_compatible_shell(shell: &DetectedShell) -> SandboxShellOutcome {
     };
     let expected_edition = powershell_edition(&replacement_path);
     let notice = match (shell.shell_type, expected_edition) {
+        (ShellType::PowerShell, Some("PowerShell 7+")) => format!(
+            "沙箱已把 shell 从 `{}`（无法在沙箱内启动：Microsoft Store 应用执行别名/打包程序需要 AppX 激活）\
+             替换为 `{}`（PowerShell 7+）。请按 PowerShell 7 语法写命令，`&&`/`||` 链式操作符、\
+             `??` 空合并、三元运算符 `? :` 等可用；不要重复使用原别名路径。",
+            requested.display(),
+            replacement_path.display()
+        ),
         (ShellType::PowerShell, Some(edition)) => format!(
             "沙箱已把 shell 从 `{}`（无法在沙箱内启动：Microsoft Store 应用执行别名/打包程序需要 AppX 激活）\
              替换为 `{}`（{edition}）。请按该版本语法写命令：{edition} 不支持的写法要避开，\
@@ -521,11 +614,27 @@ pub fn get_shell(shell_type: ShellType) -> Option<DetectedShell> {
 }
 
 pub fn default_user_shell() -> DetectedShell {
-    default_user_shell_from_path(get_user_shell_path())
+    // Windows 上用户 shell 由桌面壳经 CODEX_POWERSHELL_PATH 注入（内置便携 pwsh）；
+    // 其它平台沿用 passwd 记录的登录 shell。
+    #[cfg(windows)]
+    let path = std::env::var_os(BUNDLED_POWERSHELL_ENV).map(PathBuf::from);
+    #[cfg(not(windows))]
+    let path = get_user_shell_path();
+    default_user_shell_from_path(path)
 }
 
 pub fn default_user_shell_from_path(user_shell_path: Option<PathBuf>) -> DetectedShell {
     if cfg!(windows) {
+        // 注入的内置 pwsh 须过完整校验（本地磁盘绝对路径/真 exe/非商店别名/PE 头）才采用；
+        // 不合格直接走正常发现（系统 pwsh → 内置候选 → 5.1），不信任未校验的路径字符串。
+        if let Some(path) = user_shell_path
+            && is_valid_bundled_powershell_path(&path)
+        {
+            return DetectedShell {
+                shell_type: ShellType::PowerShell,
+                shell_path: path,
+            };
+        }
         get_shell(ShellType::PowerShell).unwrap_or_else(ultimate_fallback_shell)
     } else {
         let user_default_shell = user_shell_path
@@ -677,7 +786,10 @@ mod tests {
             shell_type: ShellType::Cmd,
             shell_path: exe,
         };
-        assert_eq!(sandbox_compatible_shell(&shell), SandboxShellOutcome::Unchanged);
+        assert_eq!(
+            sandbox_compatible_shell(&shell),
+            SandboxShellOutcome::Unchanged
+        );
     }
 
     #[test]
@@ -701,10 +813,107 @@ mod tests {
             Some("Windows PowerShell 5.1")
         );
         assert_eq!(
-            powershell_edition(std::path::Path::new(r"C:\Program Files\PowerShell\pwsh.exe")),
+            powershell_edition(std::path::Path::new(
+                r"C:\Program Files\PowerShell\pwsh.exe"
+            )),
             Some("PowerShell 7+")
         );
         assert_eq!(powershell_edition(std::path::Path::new("cmd.exe")), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn bundled_powershell_validation_accepts_pe_and_rejects_untrusted_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        // 真 PE（MZ 头）+ 正确文件名 → 可信内置 pwsh。
+        let good = dir.path().join("pwsh.exe");
+        std::fs::write(&good, b"MZ\x90\x00fake-pe-body").expect("write good");
+        assert!(is_valid_bundled_powershell_path(&good));
+        assert_eq!(
+            default_user_shell_from_path(Some(good.clone())).shell_path,
+            good
+        );
+        // 无 MZ 头的文本文件不可信。
+        let fake = dir.path().join("sub").join("pwsh.exe");
+        std::fs::create_dir_all(fake.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&fake, b"not a pe").expect("write fake");
+        assert!(!is_valid_bundled_powershell_path(&fake));
+        // .cmd shim 不算 exe。
+        let shim = dir.path().join("pwsh.cmd");
+        std::fs::write(&shim, b"MZ shim").expect("write shim");
+        assert!(!is_valid_bundled_powershell_path(&shim));
+        // 不存在的路径不可信，默认 shell 不采用它。
+        let missing = dir.path().join("missing").join("pwsh.exe");
+        assert!(!is_valid_bundled_powershell_path(&missing));
+        assert_ne!(
+            default_user_shell_from_path(Some(missing.clone())).shell_path,
+            missing
+        );
+    }
+
+    /// 手动端到端：`CODEX_POWERSHELL_PATH=<staged pwsh> cargo test -p codex-shell-command --lib -- --ignored`
+    /// 验证开发机上商店别名在场时，默认 shell 仍命中环境变量指向的未打包 pwsh。
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "manual e2e: set CODEX_POWERSHELL_PATH to the staged portable pwsh.exe"]
+    fn bundled_pwsh_from_env_is_discovered() {
+        let expected = std::env::var_os(BUNDLED_POWERSHELL_ENV).expect("env must be set");
+        let shell = default_user_shell();
+        assert_eq!(
+            shell.shell_path.to_string_lossy().to_ascii_lowercase(),
+            PathBuf::from(expected)
+                .to_string_lossy()
+                .to_ascii_lowercase()
+        );
+        assert_eq!(powershell_edition(&shell.shell_path), Some("PowerShell 7+"));
+        assert!(is_sandbox_spawnable_shell_path(&shell.shell_path));
+    }
+
+    /// 回归：沙箱替换不得先选 PATH 里的 powershell(5.1) 而跳过回退表里的 pwsh 7。
+    /// 候选只查 pwsh 名，回退序为标准位 → 内置便携(env 指向) → 系统 5.1。
+    #[cfg(windows)]
+    #[test]
+    fn sandbox_replacement_prefers_bundled_pwsh7_over_system_powershell51() {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().expect("env lock");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bundled = dir.path().join("tools").join("powershell").join("pwsh.exe");
+        std::fs::create_dir_all(bundled.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&bundled, b"MZ\x90\x00fake-pe").expect("write bundled");
+        // 商店别名形态路径（文件不存在，仅路径命中不可达规则）。
+        let alias = dir.path().join("WindowsApps").join("pwsh.exe");
+        let previous = std::env::var_os(BUNDLED_POWERSHELL_ENV);
+        // SAFETY: 持有 ENV_LOCK 且窗口内只同步调用本模块逻辑，结束后立即恢复原值。
+        unsafe {
+            std::env::set_var(BUNDLED_POWERSHELL_ENV, &bundled);
+        }
+        let outcome = sandbox_compatible_shell(&DetectedShell {
+            shell_type: ShellType::PowerShell,
+            shell_path: alias,
+        });
+        // SAFETY: 同上，恢复窗口外的原环境变量。
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var(BUNDLED_POWERSHELL_ENV, value),
+                None => std::env::remove_var(BUNDLED_POWERSHELL_ENV),
+            }
+        }
+        match outcome {
+            SandboxShellOutcome::Replaced { shell, notice } => {
+                assert_eq!(powershell_edition(&shell.shell_path), Some("PowerShell 7+"));
+                assert!(
+                    !shell
+                        .shell_path
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .contains("windowspowershell"),
+                    "must not fall back to 5.1: {} notice={notice}",
+                    shell.shell_path.display()
+                );
+                assert!(is_sandbox_spawnable_shell_path(&shell.shell_path));
+            }
+            other => panic!("expected pwsh7 replacement, got {other:?}"),
+        }
     }
 
     #[cfg(windows)]
@@ -726,10 +935,11 @@ mod tests {
                 assert_ne!(shell.shell_path, alias);
                 // 提示必须同时说清「换了什么」和「按哪个版本写」。
                 assert!(notice.contains("替换为"), "notice={notice}");
-                assert!(notice.contains("PowerShell 7+") || notice.contains("Windows PowerShell 5.1"));
+                assert!(
+                    notice.contains("PowerShell 7+") || notice.contains("Windows PowerShell 5.1")
+                );
             }
             other => panic!("expected replacement for store alias, got {other:?}"),
         }
     }
-
 }
