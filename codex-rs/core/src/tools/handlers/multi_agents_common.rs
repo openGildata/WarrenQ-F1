@@ -1,5 +1,4 @@
 use crate::agent::types::SpawnAgentForkMode;
-use crate::config::DEFAULT_MULTI_AGENT_V2_MIN_WAIT_TIMEOUT_MS;
 use crate::config::HARD_MAX_MULTI_AGENT_V2_TIMEOUT_MS;
 use crate::function_tool::FunctionCallError;
 use crate::tools::context::FunctionToolOutput;
@@ -18,8 +17,10 @@ use codex_protocol::user_input::UserInput;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 
-/// Minimum wait timeout to prevent tight polling loops from burning CPU.
-pub(crate) const MIN_WAIT_TIMEOUT_MS: i64 = DEFAULT_MULTI_AGENT_V2_MIN_WAIT_TIMEOUT_MS;
+/// Minimum V1 wait timeout to prevent tight polling loops from burning CPU.
+/// V1 keeps its own floor/defaults; V2 defaults live in `config` and are
+/// intentionally longer (3 minutes) now that its wait returns on first finish.
+pub(crate) const MIN_WAIT_TIMEOUT_MS: i64 = 10_000;
 pub(crate) const DEFAULT_WAIT_TIMEOUT_MS: i64 = 30_000;
 pub(crate) const MAX_WAIT_TIMEOUT_MS: i64 = HARD_MAX_MULTI_AGENT_V2_TIMEOUT_MS;
 pub(crate) fn function_arguments(payload: ToolPayload) -> Result<String, FunctionCallError> {
@@ -67,6 +68,16 @@ pub(crate) fn collab_spawn_error(err: CodexErr) -> FunctionCallError {
     match err.details() {
         CodexErrorDetails::UnsupportedOperation(message) if message == "thread manager dropped" => {
             FunctionCallError::RespondToModel("collab manager unavailable".to_string())
+        }
+        CodexErrorDetails::AgentLimitReached { max_threads } => {
+            FunctionCallError::RespondToModel(format!(
+                "agent thread limit reached (max {max_threads} concurrent threads). Do not retry immediately and do not rename the task to bypass the limit: wait for a running sub-agent to finish, then retry once; if the task duplicates an in-flight sub-agent, reuse it with followup_task/send_input instead."
+            ))
+        }
+        CodexErrorDetails::UnsupportedOperation(message) if message.contains("already exists") => {
+            FunctionCallError::RespondToModel(format!(
+                "{message}. Do not rename the task to bypass this collision: if that sub-agent is still running, wait for it or send it a message; if it already finished, reuse it with followup_task/send_input."
+            ))
         }
         CodexErrorDetails::UnsupportedOperation(message) => {
             FunctionCallError::RespondToModel(message.clone())
@@ -144,6 +155,7 @@ pub(crate) fn thread_spawn_source(
     depth: i32,
     agent_role: Option<&str>,
     task_name: Option<String>,
+    agent_title: Option<String>,
 ) -> Result<SessionSource, FunctionCallError> {
     let agent_path = task_name
         .as_deref()
@@ -161,6 +173,7 @@ pub(crate) fn thread_spawn_source(
         agent_path,
         agent_nickname: None,
         agent_role: agent_role.map(str::to_string),
+        agent_title,
     }))
 }
 
@@ -170,15 +183,18 @@ pub(crate) fn parse_collab_input(
 ) -> Result<Vec<UserInput>, FunctionCallError> {
     match (message, items) {
         (Some(_), Some(_)) => Err(FunctionCallError::RespondToModel(
-            "Provide either message or items, but not both".to_string(),
+            "Provide either message or items, but not both. Retry with a single task payload: a self-contained message stating goal, scope/files, deliverables, and acceptance criteria, or structured items."
+                .to_string(),
         )),
         (None, None) => Err(FunctionCallError::RespondToModel(
-            "Provide one of: message or items".to_string(),
+            "No task was passed: provide one of `message` or `items`. Retry spawn_agent with a self-contained message stating goal, scope/files, deliverables, and acceptance criteria, or with structured items."
+                .to_string(),
         )),
         (Some(message), None) => {
             if message.trim().is_empty() {
                 return Err(FunctionCallError::RespondToModel(
-                    "Empty message can't be sent to an agent".to_string(),
+                    "Empty message can't be sent to an agent. Retry with a non-empty, self-contained message stating goal, scope/files, deliverables, and acceptance criteria."
+                        .to_string(),
                 ));
             }
             Ok(vec![UserInput::Text {
@@ -189,7 +205,8 @@ pub(crate) fn parse_collab_input(
         (None, Some(items)) => {
             if items.is_empty() {
                 return Err(FunctionCallError::RespondToModel(
-                    "Items can't be empty".to_string(),
+                    "Items can't be empty. Retry with at least one structured item, or with a self-contained message stating goal, scope/files, deliverables, and acceptance criteria."
+                        .to_string(),
                 ));
             }
             Ok(items)

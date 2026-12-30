@@ -150,7 +150,7 @@ async fn partial_answers_survive_forked_child_requests(
                     "collaboration",
                     "spawn_agent",
                     &json!({
-                        "task_name": "worker",
+                        "task_name": "worker", "title": "Worker task",
                         "message": "Check both inherited results.",
                         "fork_turns": "all",
                     })

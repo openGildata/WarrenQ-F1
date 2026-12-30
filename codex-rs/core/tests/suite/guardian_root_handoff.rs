@@ -111,7 +111,7 @@ pub(crate) async fn handoff_scenario() -> Result<Vec<ResponsesRequest>> {
                 "spawn-leaf",
                 "collaboration",
                 "spawn_agent",
-                &json!({"fork_turns":"none", "message":"Inspect.", "task_name":"leaf"}).to_string(),
+                &json!({"fork_turns":"none", "message":"Inspect.", "task_name":"leaf","title":"Leaf task"}).to_string(),
             ),
             ev_completed("spawn-leaf"),
         ]),
@@ -123,7 +123,7 @@ pub(crate) async fn handoff_scenario() -> Result<Vec<ResponsesRequest>> {
         "Inspect the deployment.",
         "spawn-alpha",
         "spawn_agent",
-        json!({"task_name":"alpha", "message":"Delegate to leaf.", "fork_turns":"none"}),
+        json!({"task_name":"alpha", "title":"Alpha task", "message":"Delegate to leaf.", "fork_turns":"none"}),
     )
     .await?;
     let alpha = test
@@ -154,7 +154,7 @@ pub(crate) async fn handoff_scenario() -> Result<Vec<ResponsesRequest>> {
         "Inspect the metrics.",
         "spawn-beta",
         "spawn_agent",
-        json!({"task_name":"beta", "message":"Inspect.", "fork_turns":"none"}),
+        json!({"task_name":"beta", "title":"Beta task", "message":"Inspect.", "fork_turns":"none"}),
     )
     .await?;
     let beta = test

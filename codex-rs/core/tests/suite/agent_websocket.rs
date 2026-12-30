@@ -48,7 +48,7 @@ async fn spawned_agent_prewarm_handshake_inherits_effective_root_service_tier(
                     "spawn-worker",
                     "collaboration",
                     "spawn_agent",
-                    &json!({ "message": "hello", "task_name": "worker", "fork_turns": "none" })
+                    &json!({ "message": "hello", "task_name": "worker", "title": "Worker task", "fork_turns": "none" })
                         .to_string(),
                 ),
                 ev_completed("root-spawn"),

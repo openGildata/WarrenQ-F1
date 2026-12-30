@@ -41,7 +41,7 @@ async fn heartbeat_keeps_user_restriction_after_status_questions(
                 SPAWN_CALL_ID,
                 "collaboration",
                 "spawn_agent",
-                &json!({"task_name": "worker", "message": INITIAL_TASK, "fork_turns": "none"})
+                &json!({"task_name": "worker", "title": "Worker task", "message": INITIAL_TASK, "fork_turns": "none"})
                     .to_string(),
             ),
             ev_completed("spawn-worker"),
@@ -227,7 +227,7 @@ async fn heartbeat_root_projection_uses_latest_turn_skills(
                     SPAWN_CALL_ID,
                     "collaboration",
                     "spawn_agent",
-                    &json!({"task_name": "worker", "message": INITIAL_TASK}).to_string(),
+                    &json!({"task_name": "worker", "title": "Worker task", "message": INITIAL_TASK}).to_string(),
                 ),
                 ev_completed("spawn-worker"),
             ]

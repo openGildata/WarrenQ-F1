@@ -570,6 +570,7 @@ impl LocalAgentControl {
         agent_path: Option<AgentPath>,
         agent_role: Option<String>,
         preferred_agent_nickname: Option<String>,
+        agent_title: Option<String>,
     ) -> CodexResult<AgentMetadata> {
         if let Some(agent_path) = agent_path.as_ref() {
             reservation.reserve_agent_path(agent_path)?;
@@ -585,6 +586,7 @@ impl LocalAgentControl {
             agent_path,
             agent_nickname,
             agent_role,
+            agent_title,
         })
     }
 
@@ -598,6 +600,7 @@ impl LocalAgentControl {
         agent_path: Option<AgentPath>,
         agent_role: Option<String>,
         preferred_agent_nickname: Option<String>,
+        agent_title: Option<String>,
     ) -> CodexResult<(SessionSource, AgentMetadata)> {
         if depth == 1 {
             self.runtime.registry.register_root_thread(parent_thread_id);
@@ -608,6 +611,7 @@ impl LocalAgentControl {
             agent_path,
             agent_role,
             preferred_agent_nickname,
+            agent_title,
         )?;
         let session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
             parent_thread_id,
@@ -615,6 +619,7 @@ impl LocalAgentControl {
             agent_path: agent_metadata.agent_path.clone(),
             agent_nickname: agent_metadata.agent_nickname.clone(),
             agent_role: agent_metadata.agent_role.clone(),
+            agent_title: agent_metadata.agent_title.clone(),
         });
         Ok((session_source, agent_metadata))
     }

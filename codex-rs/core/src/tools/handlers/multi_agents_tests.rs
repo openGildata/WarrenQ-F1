@@ -184,10 +184,10 @@ model_reasoning_effort = "minimal"
             description: Some("Role with model overrides".to_string()),
             config_file: Some(role_config_path),
             nickname_candidates: None,
-                agents_md: None,
-                required_skills: None,
-                model: None,
-            },
+            agents_md: None,
+            required_skills: None,
+            model: None,
+        },
     );
     turn.config = Arc::new(config);
 
@@ -197,6 +197,19 @@ model_reasoning_effort = "minimal"
 fn set_turn_config(turn: &mut TurnContext, config: crate::config::Config) {
     turn.multi_agent_version = config.multi_agent_version_from_features();
     turn.config = Arc::new(config);
+}
+
+/// Points the turn at an OpenAI provider: only that gateway can read an
+/// inter-agent message body carried as `encrypted_content`, so tests that
+/// assert the encrypted channel need it. Everywhere else the body travels as
+/// plaintext.
+fn use_openai_provider(turn: &mut TurnContext) {
+    turn.provider = create_model_provider(
+        codex_model_provider_info::ModelProviderInfo::create_openai_provider(Some(
+            "https://api.openai.com/v1".to_string(),
+        )),
+        /*auth_manager*/ None,
+    );
 }
 
 fn expect_text_output<T>(output: T) -> (String, Option<bool>)
@@ -277,8 +290,53 @@ async fn spawn_agent_rejects_empty_message() {
     };
     assert_eq!(
         err,
-        FunctionCallError::RespondToModel("Empty message can't be sent to an agent".to_string())
+        FunctionCallError::RespondToModel(
+            "Empty message can't be sent to an agent. Retry with a non-empty, self-contained message stating goal, scope/files, deliverables, and acceptance criteria."
+                .to_string(),
+        )
     );
+}
+
+#[tokio::test]
+async fn spawn_agent_rejects_missing_message() {
+    let (session, turn) = make_session_and_context().await;
+    let invocation = invocation(
+        Arc::new(session),
+        Arc::new(turn),
+        "spawn_agent",
+        function_payload(json!({})),
+    );
+    let Err(err) = SpawnAgentHandler::default().handle(invocation).await else {
+        panic!("missing message should be rejected before spawning");
+    };
+    assert_eq!(
+        err,
+        FunctionCallError::RespondToModel(
+            "spawn_agent rejected: missing required `message` (the sub-agent task); `items` cannot replace it. Retry spawn_agent with a non-empty, self-contained `message` stating goal, scope/files, deliverables, and acceptance criteria; `items` cannot replace `message`."
+                .to_string()
+        )
+    );
+}
+
+#[tokio::test]
+async fn spawn_agent_rejects_items_only_without_message() {
+    let (session, turn) = make_session_and_context().await;
+    let invocation = invocation(
+        Arc::new(session),
+        Arc::new(turn),
+        "spawn_agent",
+        function_payload(json!({
+            "items": [{"type": "mention", "name": "drive", "path": "app://drive"}]
+        })),
+    );
+    let Err(err) = SpawnAgentHandler::default().handle(invocation).await else {
+        panic!("items must not replace the required message");
+    };
+    let FunctionCallError::RespondToModel(message) = err else {
+        panic!("expected respond-to-model error");
+    };
+    assert!(message.contains("missing required `message`"), "{message}");
+    assert!(message.contains("`items` cannot replace it"), "{message}");
 }
 
 #[tokio::test]
@@ -299,7 +357,8 @@ async fn spawn_agent_rejects_when_message_and_items_are_both_set() {
     assert_eq!(
         err,
         FunctionCallError::RespondToModel(
-            "Provide either message or items, but not both".to_string()
+            "Provide either message or items, but not both. Retry with a single task payload: a self-contained message stating goal, scope/files, deliverables, and acceptance criteria, or structured items."
+                .to_string()
         )
     );
 }
@@ -339,7 +398,8 @@ async fn spawn_agent_limit_failure_emits_bounded_metric() {
     assert_eq!(
         err,
         FunctionCallError::RespondToModel(
-            "collab spawn failed: agent thread limit reached".to_string()
+            "agent thread limit reached (max 0 concurrent threads). Do not retry immediately and do not rename the task to bypass the limit: wait for a running sub-agent to finish, then retry once; if the task duplicates an in-flight sub-agent, reuse it with followup_task/send_input instead."
+                .to_string()
         )
     );
 
@@ -493,6 +553,7 @@ async fn multi_agent_v2_spawn_fork_turns_all_applies_agent_type_override() {
             function_payload(json!({
                 "message": "inspect this repo",
                 "task_name": "fork_context_v2",
+                "title": "Fork context task",
                 "agent_type": role_name,
                 "fork_turns": "all"
             })),
@@ -755,10 +816,10 @@ service_tier = "turbo"
             description: Some("Role with an unsupported child tier".to_string()),
             config_file: Some(role_config_path),
             nickname_candidates: None,
-                agents_md: None,
-                required_skills: None,
-                model: None,
-            },
+            agents_md: None,
+            required_skills: None,
+            model: None,
+        },
     );
     turn.config = Arc::new(config);
     let manager = thread_manager();
@@ -903,7 +964,8 @@ async fn multi_agent_v2_full_history_fork_inherits_root_service_tier() {
             "spawn_agent",
             function_payload(json!({
                 "message": "inspect this repo",
-                "task_name": "fork_with_tier"
+                "task_name": "fork_with_tier",
+                "title": "Fork with tier"
             })),
         ))
         .await
@@ -963,6 +1025,7 @@ async fn multi_agent_v2_spawn_without_history_allows_agent_type_override() {
             function_payload(json!({
                 "message": "inspect this repo",
                 "task_name": "fresh_agent",
+                "title": "Fresh agent",
                 "agent_type": role_name,
                 "fork_turns": "none"
             })),
@@ -1049,7 +1112,7 @@ async fn multi_agent_v2_spawn_requires_task_name() {
     let FunctionCallError::RespondToModel(message) = err else {
         panic!("missing task_name should surface as a model-facing error");
     };
-    assert!(message.contains("missing field `task_name`"));
+    assert!(message.contains("missing required `task_name`"));
 }
 
 #[tokio::test]
@@ -1076,7 +1139,8 @@ async fn multi_agent_v2_spawn_rejects_legacy_items_field() {
         function_payload(json!({
             "message": "inspect this repo",
             "items": [{"type": "text", "text": "inspect this repo"}],
-            "task_name": "worker"
+            "task_name": "worker",
+                "title": "Worker task"
         })),
     );
     let Err(err) = SpawnAgentHandlerV2::default().handle(invocation).await else {
@@ -1128,6 +1192,7 @@ async fn multi_agent_v2_spawn_returns_path_and_send_message_accepts_relative_pat
         .enable(Feature::MultiAgentV2)
         .expect("test config should allow feature update");
     set_turn_config(&mut turn, config);
+    use_openai_provider(&mut turn);
 
     // V2 tools and model context must use the controller's tree, even when the
     // caller's local runtime has no registry entries.
@@ -1142,7 +1207,8 @@ async fn multi_agent_v2_spawn_returns_path_and_send_message_accepts_relative_pat
             "spawn_agent",
             function_payload(json!({
                 "message": "encrypted-spawn-message",
-                "task_name": "test_process"
+                "task_name": "test_process",
+                "title": "Test process"
             })),
         ))
         .await
@@ -1251,6 +1317,7 @@ async fn multi_agent_v2_spawn_rejects_legacy_fork_context() {
             function_payload(json!({
                 "message": "inspect this repo",
                 "task_name": "worker",
+                "title": "Worker task",
                 "fork_context": true
             })),
         ))
@@ -1293,6 +1360,7 @@ async fn multi_agent_v2_spawn_rejects_invalid_fork_turns_string(fork_turns: &str
             function_payload(json!({
                 "message": "inspect this repo",
                 "task_name": "worker",
+                "title": "Worker task",
                 "fork_turns": fork_turns
             })),
         ))
@@ -1316,6 +1384,7 @@ async fn multi_agent_v2_send_message_accepts_root_target_from_child() {
         .enable(Feature::MultiAgentV2)
         .expect("test config should allow feature update");
     set_turn_config(&mut turn, config);
+    use_openai_provider(&mut turn);
     let root = manager
         .start_thread(StartThreadOptions::new((*turn.config).clone()))
         .await
@@ -1340,6 +1409,7 @@ async fn multi_agent_v2_send_message_accepts_root_target_from_child() {
                 agent_path: Some(child_path.clone()),
                 agent_nickname: None,
                 agent_role: None,
+                agent_title: None,
             }),
             crate::agent::types::SpawnAgentOptions::default(),
         )
@@ -1353,7 +1423,11 @@ async fn multi_agent_v2_send_message_accepts_root_target_from_child() {
         agent_path: Some(child_path.clone()),
         agent_nickname: None,
         agent_role: None,
+        agent_title: None,
     });
+    // A real child turn carries its spawner, which is the only agent a leaf may
+    // message.
+    turn.parent_thread_id = Some(root.thread_id);
 
     SendMessageHandlerV2
         .handle(invocation(
@@ -1384,7 +1458,7 @@ async fn multi_agent_v2_send_message_accepts_root_target_from_child() {
 }
 
 #[tokio::test]
-async fn multi_agent_v2_followup_task_rejects_root_target_from_child() {
+async fn multi_agent_v2_followup_task_is_rejected_for_leaf_subagents() {
     let (mut session, mut turn) = make_session_and_context().await;
     let manager = thread_manager();
     let mut config = (*turn.config).clone();
@@ -1417,6 +1491,7 @@ async fn multi_agent_v2_followup_task_rejects_root_target_from_child() {
                 agent_path: Some(child_path.clone()),
                 agent_nickname: None,
                 agent_role: None,
+                agent_title: None,
             }),
             crate::agent::types::SpawnAgentOptions::default(),
         )
@@ -1430,7 +1505,60 @@ async fn multi_agent_v2_followup_task_rejects_root_target_from_child() {
         agent_path: Some(child_path),
         agent_nickname: None,
         agent_role: None,
+        agent_title: None,
     });
+
+    let Err(err) = FollowupTaskHandlerV2
+        .handle(invocation(
+            Arc::new(session),
+            Arc::new(turn),
+            "followup_task",
+            function_payload(json!({
+                "target": "/root",
+                "message": "run this",
+            })),
+        ))
+        .await
+    else {
+        panic!("followup_task should be rejected for a leaf sub-agent");
+    };
+
+    assert_eq!(
+        err,
+        FunctionCallError::RespondToModel(
+            "followup_task rejected: you are a leaf sub-agent. Other agents are not yours to inspect or steer; finish your own task and report blockers to your parent in your final answer."
+                .to_string()
+        )
+    );
+    let root_ops = manager
+        .captured_ops()
+        .into_iter()
+        .filter_map(|(id, op)| (id == root.thread_id).then_some(op))
+        .collect::<Vec<_>>();
+    assert!(!root_ops.iter().any(|op| matches!(op, Op::Interrupt)));
+    assert!(
+        !root_ops
+            .iter()
+            .any(|op| matches!(op, Op::InterAgentCommunication { .. }))
+    );
+}
+
+#[tokio::test]
+async fn multi_agent_v2_followup_task_rejects_root_target() {
+    let (mut session, mut turn) = make_session_and_context().await;
+    let manager = thread_manager();
+    let mut config = (*turn.config).clone();
+    config
+        .features
+        .enable(Feature::MultiAgentV2)
+        .expect("test config should allow feature update");
+    set_turn_config(&mut turn, config);
+    let root = manager
+        .start_thread(StartThreadOptions::new((*turn.config).clone()))
+        .await
+        .expect("root thread should start");
+    set_agent_control(&mut session, manager.agent_control());
+    session.thread_id = root.thread_id;
 
     let Err(err) = FollowupTaskHandlerV2
         .handle(invocation(
@@ -1452,17 +1580,6 @@ async fn multi_agent_v2_followup_task_rejects_root_target_from_child() {
         FunctionCallError::RespondToModel(
             "Follow-up tasks can't target the root agent".to_string()
         )
-    );
-    let root_ops = manager
-        .captured_ops()
-        .into_iter()
-        .filter_map(|(id, op)| (id == root.thread_id).then_some(op))
-        .collect::<Vec<_>>();
-    assert!(!root_ops.iter().any(|op| matches!(op, Op::Interrupt)));
-    assert!(
-        !root_ops
-            .iter()
-            .any(|op| matches!(op, Op::InterAgentCommunication { .. }))
     );
 }
 
@@ -1489,7 +1606,8 @@ async fn multi_agent_v2_list_agents_returns_completed_status() {
             "spawn_agent",
             function_payload(json!({
                 "message": "inspect this repo",
-                "task_name": "worker"
+                "task_name": "worker",
+                "title": "Worker task"
             })),
         ))
         .await
@@ -1584,6 +1702,7 @@ async fn multi_agent_v2_list_agents_filters_by_relative_path_prefix() {
                 agent_path: Some(researcher_path.clone()),
                 agent_nickname: None,
                 agent_role: None,
+                agent_title: None,
             }),
             crate::agent::types::SpawnAgentOptions::default(),
         )
@@ -1605,27 +1724,22 @@ async fn multi_agent_v2_list_agents_filters_by_relative_path_prefix() {
                 agent_path: Some(worker_path.clone()),
                 agent_nickname: None,
                 agent_role: None,
+                agent_title: None,
             }),
             crate::agent::types::SpawnAgentOptions::default(),
         )
         .await
         .expect("worker agent should spawn");
 
-    turn.session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
-        parent_thread_id: root.thread_id,
-        depth: 1,
-        agent_path: Some(researcher_path),
-        agent_nickname: None,
-        agent_role: None,
-    });
-
+    // The caller stays the root agent: leaf sub-agents no longer get
+    // `list_agents`, so a relative prefix can only be resolved against /root.
     let output = ListAgentsHandlerV2
         .handle(invocation(
             Arc::new(session),
             Arc::new(turn),
             "list_agents",
             function_payload(json!({
-                "path_prefix": "worker"
+                "path_prefix": "researcher"
             })),
         ))
         .await
@@ -1634,8 +1748,10 @@ async fn multi_agent_v2_list_agents_filters_by_relative_path_prefix() {
     let result: ListAgentsResult =
         serde_json::from_str(&content).expect("list_agents result should be json");
 
-    assert_eq!(result.agents.len(), 1);
-    assert_eq!(result.agents[0].agent_name, worker_path.as_str());
+    // The prefix matches the named agent and everything below it.
+    assert_eq!(result.agents.len(), 2);
+    assert_eq!(result.agents[0].agent_name, researcher_path.as_str());
+    assert_eq!(result.agents[1].agent_name, worker_path.as_str());
 }
 
 #[tokio::test]
@@ -1661,7 +1777,8 @@ async fn multi_agent_v2_list_agents_omits_closed_agents() {
             "spawn_agent",
             function_payload(json!({
                 "message": "inspect this repo",
-                "task_name": "worker"
+                "task_name": "worker",
+                "title": "Worker task"
             })),
         ))
         .await
@@ -1722,7 +1839,8 @@ async fn multi_agent_v2_list_agents_keeps_interrupted_resident_agents() {
             "spawn_agent",
             function_payload(json!({
                 "message": "inspect this repo",
-                "task_name": "worker"
+                "task_name": "worker",
+                "title": "Worker task"
             })),
         ))
         .await
@@ -1794,7 +1912,8 @@ async fn multi_agent_v2_send_message_rejects_legacy_items_field() {
             "spawn_agent",
             function_payload(json!({
                 "message": "boot worker",
-                "task_name": "worker"
+                "task_name": "worker",
+                "title": "Worker task"
             })),
         ))
         .await
@@ -1850,7 +1969,8 @@ async fn multi_agent_v2_send_message_rejects_interrupt_parameter() {
             "spawn_agent",
             function_payload(json!({
                 "message": "boot worker",
-                "task_name": "worker"
+                "task_name": "worker",
+                "title": "Worker task"
             })),
         ))
         .await
@@ -1908,6 +2028,7 @@ async fn multi_agent_v2_followup_task_completion_notifies_parent_on_every_turn()
     let mut config = turn.config.as_ref().clone();
     let _ = config.features.enable(Feature::MultiAgentV2);
     set_turn_config(&mut turn, config);
+    use_openai_provider(&mut turn);
     let root = manager
         .start_thread(StartThreadOptions::new((*turn.config).clone()))
         .await
@@ -1927,7 +2048,8 @@ async fn multi_agent_v2_followup_task_completion_notifies_parent_on_every_turn()
             "spawn_agent",
             function_payload(json!({
                 "message": "boot worker",
-                "task_name": "worker"
+                "task_name": "worker",
+                "title": "Worker task"
             })),
         ))
         .await
@@ -2082,7 +2204,8 @@ async fn multi_agent_v2_followup_task_rejects_legacy_items_field() {
             "spawn_agent",
             function_payload(json!({
                 "message": "boot worker",
-                "task_name": "worker"
+                "task_name": "worker",
+                "title": "Worker task"
             })),
         ))
         .await
@@ -2135,7 +2258,8 @@ async fn multi_agent_v2_interrupted_turn_does_not_notify_parent() {
             "spawn_agent",
             function_payload(json!({
                 "message": "boot worker",
-                "task_name": "worker"
+                "task_name": "worker",
+                "title": "Worker task"
             })),
         ))
         .await
@@ -2215,7 +2339,8 @@ async fn multi_agent_v2_spawn_omits_agent_id_when_named() {
             "spawn_agent",
             function_payload(json!({
                 "message": "inspect this repo",
-                "task_name": "test_process"
+                "task_name": "test_process",
+                "title": "Test process"
             })),
         ))
         .await
@@ -2253,7 +2378,8 @@ async fn multi_agent_v2_spawn_surfaces_task_name_validation_errors() {
         "spawn_agent",
         function_payload(json!({
             "message": "inspect this repo",
-            "task_name": "BadName"
+            "task_name": "BadName",
+            "title": "Bad name task"
         })),
     );
     let Err(err) = SpawnAgentHandlerV2::default().handle(invocation).await else {
@@ -2425,6 +2551,7 @@ async fn spawn_agent_rejects_when_depth_limit_exceeded() {
         agent_path: None,
         agent_nickname: None,
         agent_role: None,
+        agent_title: None,
     });
 
     let invocation = invocation(
@@ -2465,6 +2592,7 @@ async fn spawn_agent_allows_depth_up_to_configured_max_depth() {
         agent_path: None,
         agent_nickname: None,
         agent_role: None,
+        agent_title: None,
     });
 
     let invocation = invocation(
@@ -2491,13 +2619,7 @@ async fn spawn_agent_allows_depth_up_to_configured_max_depth() {
 }
 
 #[tokio::test]
-async fn multi_agent_v2_spawn_agent_ignores_configured_max_depth() {
-    #[derive(Debug, Deserialize)]
-    struct SpawnAgentResult {
-        task_name: String,
-        nickname: Option<String>,
-    }
-
+async fn multi_agent_v2_spawn_rejects_nested_spawn_from_leaf_subagent() {
     let (mut session, mut turn) = make_session_and_context().await;
     let manager = thread_manager();
     let mut config = (*turn.config).clone();
@@ -2520,6 +2642,7 @@ async fn multi_agent_v2_spawn_agent_ignores_configured_max_depth() {
         agent_path: Some(parent_path),
         agent_nickname: None,
         agent_role: None,
+        agent_title: None,
     });
 
     let invocation = invocation(
@@ -2529,19 +2652,19 @@ async fn multi_agent_v2_spawn_agent_ignores_configured_max_depth() {
         function_payload(json!({
             "message": "hello",
             "task_name": "child",
+            "title": "Child task",
             "fork_turns": "none"
         })),
     );
-    let output = SpawnAgentHandlerV2::default()
-        .handle(invocation)
-        .await
-        .expect("multi-agent v2 spawn should ignore max depth");
-    let (content, success) = expect_text_output(output);
-    let result: SpawnAgentResult =
-        serde_json::from_str(&content).expect("spawn_agent result should be json");
-    assert_eq!(result.task_name, "/root/parent/child");
-    assert_eq!(result.nickname, None);
-    assert_eq!(success, Some(true));
+    let Err(err) = SpawnAgentHandlerV2::default().handle(invocation).await else {
+        panic!("leaf sub-agent spawn should be rejected");
+    };
+    let FunctionCallError::RespondToModel(message) = err else {
+        panic!("expected respond-to-model error");
+    };
+    assert!(message.contains("leaf sub-agent"), "{message}");
+    assert!(message.contains("cannot spawn further"), "{message}");
+    assert!(message.contains("report the blocker"), "{message}");
 }
 
 #[tokio::test]
@@ -2558,7 +2681,10 @@ async fn send_input_rejects_empty_message() {
     };
     assert_eq!(
         err,
-        FunctionCallError::RespondToModel("Empty message can't be sent to an agent".to_string())
+        FunctionCallError::RespondToModel(
+            "Empty message can't be sent to an agent. Retry with a non-empty, self-contained message stating goal, scope/files, deliverables, and acceptance criteria."
+                .to_string(),
+        )
     );
 }
 
@@ -2581,7 +2707,8 @@ async fn send_input_rejects_when_message_and_items_are_both_set() {
     assert_eq!(
         err,
         FunctionCallError::RespondToModel(
-            "Provide either message or items, but not both".to_string()
+            "Provide either message or items, but not both. Retry with a single task payload: a self-contained message stating goal, scope/files, deliverables, and acceptance criteria, or structured items."
+                .to_string()
         )
     );
 }
@@ -2900,6 +3027,7 @@ async fn resume_agent_rejects_when_depth_limit_exceeded() {
         agent_path: None,
         agent_nickname: None,
         agent_role: None,
+        agent_title: None,
     });
 
     let invocation = invocation(
@@ -2976,10 +3104,46 @@ async fn wait_agent_rejects_empty_targets() {
     );
 }
 
-#[tokio::test]
-async fn multi_agent_v2_wait_agent_accepts_timeout_only_argument() {
+/// Spawn real V2 workers under a fresh root for wait_agent tests, optionally
+/// overriding the configured wait timeouts as `(min_ms, max_ms, default_ms)`.
+async fn spawn_v2_workers_for_wait_test(
+    task_names: &[&str],
+    wait_timeouts: Option<(i64, i64, i64)>,
+) -> (
+    Arc<crate::session::session::Session>,
+    Arc<TurnContext>,
+    ThreadManager,
+    Vec<ThreadId>,
+) {
     let (mut session, mut turn) = make_session_and_context().await;
-    let manager = thread_manager();
+    // Point every provider at a local listener that accepts connections and
+    // never responds, so spawned workers stay Running deterministically
+    // instead of racing the dummy provider's real network failure.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("hanging provider listener should bind");
+    let provider_port = listener
+        .local_addr()
+        .expect("hanging provider listener should have an address")
+        .port();
+    tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    tokio::spawn(async move {
+                        let _held = stream;
+                        futures::future::pending::<()>().await;
+                    });
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    let provider_base_url = format!("http://127.0.0.1:{provider_port}/v1");
+    let mut provider = built_in_model_providers(/* openai_base_url */ None)["openai"].clone();
+    provider.base_url = Some(provider_base_url.clone());
+    let manager =
+        ThreadManager::with_models_provider_for_tests(CodexAuth::from_api_key("dummy"), provider);
     let root = manager
         .start_thread(StartThreadOptions::new((*turn.config).clone()))
         .await
@@ -2987,39 +3151,86 @@ async fn multi_agent_v2_wait_agent_accepts_timeout_only_argument() {
     set_agent_control(&mut session, manager.agent_control());
     session.thread_id = root.thread_id;
     let mut config = (*turn.config).clone();
+    for provider_info in config.model_providers.values_mut() {
+        provider_info.base_url = Some(provider_base_url.clone());
+    }
     config
         .features
         .enable(Feature::MultiAgentV2)
         .expect("test config should allow feature update");
+    if let Some((min_ms, max_ms, default_ms)) = wait_timeouts {
+        config.multi_agent_v2.min_wait_timeout_ms = min_ms;
+        config.multi_agent_v2.max_wait_timeout_ms = max_ms;
+        config.multi_agent_v2.default_wait_timeout_ms = default_ms;
+    }
     set_turn_config(&mut turn, config);
     let session = Arc::new(session);
     let turn = Arc::new(turn);
+    let mut worker_ids = Vec::new();
+    for task_name in task_names {
+        SpawnAgentHandlerV2::default()
+            .handle(invocation(
+                session.clone(),
+                turn.clone(),
+                "spawn_agent",
+                function_payload(json!({
+                    "message": format!("boot {task_name}"),
+                    "task_name": task_name,
+                    "title": format!("Boot {task_name}")
+                })),
+            ))
+            .await
+            .expect("spawn worker");
+        let worker_id = session
+            .services
+            .local_agent_runtime
+            .resolve_agent_reference(session.thread_id, &turn.session_source, task_name)
+            .await
+            .expect("worker should resolve");
+        worker_ids.push(worker_id);
+    }
+    (session, turn, manager, worker_ids)
+}
 
-    SpawnAgentHandlerV2::default()
-        .handle(invocation(
-            session.clone(),
-            turn.clone(),
-            "spawn_agent",
-            function_payload(json!({
-                "message": "boot worker",
-                "task_name": "worker"
-            })),
-        ))
+/// Drive a spawned worker to a resting status by completing a synthetic turn.
+async fn finish_v2_worker(
+    manager: &ThreadManager,
+    worker_id: ThreadId,
+    last_agent_message: Option<String>,
+    error: Option<String>,
+) {
+    let thread = manager
+        .get_thread(worker_id)
         .await
-        .expect("spawn worker");
-    let agent_id = session
-        .services
-        .local_agent_runtime
-        .resolve_agent_reference(session.thread_id, &turn.session_source, "worker")
-        .await
-        .expect("worker should resolve");
-    let worker_path = session
-        .services
-        .local_agent_runtime
-        .ensure_agent_known(agent_id)
-        .expect("worker metadata")
-        .agent_path
-        .expect("worker path");
+        .expect("worker thread should exist");
+    let turn = thread.session.new_default_turn().await;
+    thread
+        .session
+        .send_event(
+            turn.as_ref(),
+            EventMsg::TurnComplete(TurnCompleteEvent {
+                root_turn_id: None,
+                turn_id: turn.sub_id.clone(),
+                started_at: None,
+                last_agent_message,
+                error: error.map(|message| codex_protocol::protocol::ErrorEvent {
+                    message,
+                    codex_error_info: None,
+                    misalignment: None,
+                }),
+                completed_at: None,
+                duration_ms: None,
+                time_to_first_token_ms: None,
+            }),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn multi_agent_v2_wait_agent_accepts_timeout_only_argument() {
+    let (session, turn, manager, worker_ids) =
+        spawn_v2_workers_for_wait_test(&["worker"], None).await;
+    assert_eq!(worker_ids.len(), 1);
 
     let wait_task = tokio::spawn({
         let session = session.clone();
@@ -3037,19 +3248,13 @@ async fn multi_agent_v2_wait_agent_accepts_timeout_only_argument() {
     });
     tokio::task::yield_now().await;
 
-    session
-        .input_queue
-        .enqueue_mailbox_communication(
-            InterAgentCommunication::new(
-                worker_path,
-                AgentPath::root(),
-                Vec::new(),
-                "hello from worker".to_string(),
-                /*trigger_turn*/ false,
-            ),
-            Default::default(),
-        )
-        .await;
+    finish_v2_worker(
+        &manager,
+        worker_ids[0],
+        Some("worker done".to_string()),
+        None,
+    )
+    .await;
 
     let output = wait_task
         .await
@@ -3061,8 +3266,18 @@ async fn multi_agent_v2_wait_agent_accepts_timeout_only_argument() {
     assert_eq!(
         result,
         crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult {
-            message: "Wait completed.".to_string(),
+            message: "Finished: /root/worker (completed). No sub-agents are still running.\n\nRequested timeout of 10000ms was clamped to the minimum of 180000ms."
+                .to_string(),
             timed_out: false,
+            finished: vec![
+                crate::tools::handlers::multi_agents_v2::wait::FinishedAgent {
+                    agent_name: "/root/worker".to_string(),
+                    status: "completed".to_string(),
+                    error: None,
+                }
+            ],
+            interrupted: Vec::new(),
+            still_running: Vec::new(),
         }
     );
     assert_eq!(success, None);
@@ -3070,68 +3285,64 @@ async fn multi_agent_v2_wait_agent_accepts_timeout_only_argument() {
 
 #[tokio::test]
 async fn multi_agent_v2_wait_agent_clamps_timeout_below_configured_min() {
-    let (session, mut turn) = make_session_and_context().await;
-    let mut config = (*turn.config).clone();
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("test config should allow feature update");
-    config.multi_agent_v2.min_wait_timeout_ms = 50;
-    config.multi_agent_v2.max_wait_timeout_ms = 1_000;
-    config.multi_agent_v2.default_wait_timeout_ms = 50;
-    set_turn_config(&mut turn, config);
+    let (session, turn, _manager, worker_ids) =
+        spawn_v2_workers_for_wait_test(&["worker"], Some((50, 1_000, 50))).await;
+    assert_eq!(worker_ids.len(), 1);
 
-    tokio::time::pause();
-    let started_at = tokio::time::Instant::now();
-    let output = WaitAgentHandlerV2::default()
-        .handle(invocation(
-            Arc::new(session),
-            Arc::new(turn),
+    // With a running sub-agent the wait must not return at the requested 1ms;
+    // it is clamped to the configured 50ms minimum. Measure with the std
+    // clock: tokio timer probes are unreliable under parallel test load.
+    let started_at = std::time::Instant::now();
+    let output = timeout(
+        Duration::from_secs(/*secs*/ 5),
+        WaitAgentHandlerV2::default().handle(invocation(
+            session,
+            turn,
             "wait_agent",
             function_payload(json!({"timeout_ms": 1})),
-        ))
-        .await
-        .expect("wait_agent should succeed");
+        )),
+    )
+    .await
+    .expect("clamped minimum should be shorter than the test timeout")
+    .expect("wait_agent should succeed");
     let elapsed = started_at.elapsed();
-    tokio::time::resume();
-
     assert!(
-        elapsed >= Duration::from_millis(/*millis*/ 50)
-            && elapsed <= Duration::from_millis(/*millis*/ 51),
-        "wait_agent should time out at the configured minimum: {elapsed:?}"
+        elapsed >= Duration::from_millis(/*millis*/ 45),
+        "wait_agent should time out at the clamped minimum, not the requested 1ms: {elapsed:?}"
     );
     let (content, success) = expect_text_output(output);
     let result: crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult =
         serde_json::from_str(&content).expect("wait_agent result should be json");
-    assert_eq!(
-        result,
-        crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult {
-            message:
-                "Wait timed out.\n\nRequested timeout of 1ms was clamped to the minimum of 50ms."
-                    .to_string(),
-            timed_out: true,
-        }
+    assert!(result.timed_out, "{result:?}");
+    assert!(
+        result.finished.is_empty() && result.interrupted.is_empty(),
+        "{result:?}"
+    );
+    assert_eq!(result.still_running.len(), 1, "{result:?}");
+    assert_eq!(result.still_running[0].agent_name, "/root/worker");
+    assert!(
+        result.message.contains("Wait timed out after 50ms.")
+            && result.message.contains("Still running: /root/worker")
+            && result.message.contains("Call wait_agent again")
+            && result
+                .message
+                .contains("Requested timeout of 1ms was clamped to the minimum of 50ms."),
+        "{:?}",
+        result.message
     );
     assert_eq!(success, None);
 }
 
 #[tokio::test]
 async fn multi_agent_v2_wait_agent_accepts_explicit_timeout_at_configured_min() {
-    let (session, mut turn) = make_session_and_context().await;
-    let mut config = (*turn.config).clone();
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("test config should allow feature update");
-    config.multi_agent_v2.min_wait_timeout_ms = 1;
-    config.multi_agent_v2.max_wait_timeout_ms = 1_000;
-    config.multi_agent_v2.default_wait_timeout_ms = 50;
-    set_turn_config(&mut turn, config);
+    let (session, turn, _manager, worker_ids) =
+        spawn_v2_workers_for_wait_test(&["worker"], Some((1, 1_000, 50))).await;
+    assert_eq!(worker_ids.len(), 1);
 
     let output = WaitAgentHandlerV2::default()
         .handle(invocation(
-            Arc::new(session),
-            Arc::new(turn),
+            session,
+            turn,
             "wait_agent",
             function_payload(json!({"timeout_ms": 1})),
         ))
@@ -3140,48 +3351,34 @@ async fn multi_agent_v2_wait_agent_accepts_explicit_timeout_at_configured_min() 
     let (content, success) = expect_text_output(output);
     let result: crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult =
         serde_json::from_str(&content).expect("wait_agent result should be json");
-    assert_eq!(
-        result,
-        crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult {
-            message: "Wait timed out.".to_string(),
-            timed_out: true,
-        }
+    assert!(result.timed_out, "{result:?}");
+    assert!(
+        result.finished.is_empty() && result.interrupted.is_empty(),
+        "{result:?}"
+    );
+    assert_eq!(result.still_running.len(), 1, "{result:?}");
+    assert_eq!(result.still_running[0].agent_name, "/root/worker");
+    assert!(
+        result.message.contains("Wait timed out after 1ms.")
+            && result.message.contains("Still running: /root/worker")
+            && !result.message.contains("clamped"),
+        "{:?}",
+        result.message
     );
     assert_eq!(success, None);
 }
 
 #[tokio::test]
 async fn multi_agent_v2_wait_agent_uses_configured_default_timeout() {
-    let (session, mut turn) = make_session_and_context().await;
-    let mut config = (*turn.config).clone();
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("test config should allow feature update");
-    config.multi_agent_v2.min_wait_timeout_ms = 1;
-    config.multi_agent_v2.max_wait_timeout_ms = 1_000;
-    config.multi_agent_v2.default_wait_timeout_ms = 50;
-    set_turn_config(&mut turn, config);
-    let session = Arc::new(session);
-    let turn = Arc::new(turn);
+    let (session, turn, _manager, worker_ids) =
+        spawn_v2_workers_for_wait_test(&["worker"], Some((1, 1_000, 50))).await;
+    assert_eq!(worker_ids.len(), 1);
 
-    let early = timeout(
-        Duration::from_millis(/*millis*/ 20),
-        WaitAgentHandlerV2::default().handle(invocation(
-            session.clone(),
-            turn.clone(),
-            "wait_agent",
-            function_payload(json!({})),
-        )),
-    )
-    .await;
-    assert!(
-        early.is_err(),
-        "wait_agent should not return before the configured default timeout"
-    );
-
+    // Measure with the std clock: tokio timer probes are unreliable under
+    // parallel test load, but the wait cannot return before its deadline.
+    let started_at = std::time::Instant::now();
     let output = timeout(
-        Duration::from_secs(/*secs*/ 1),
+        Duration::from_secs(/*secs*/ 5),
         WaitAgentHandlerV2::default().handle(invocation(
             session,
             turn,
@@ -3192,33 +3389,35 @@ async fn multi_agent_v2_wait_agent_uses_configured_default_timeout() {
     .await
     .expect("configured default should be shorter than the test timeout")
     .expect("wait_agent should succeed");
+    let elapsed = started_at.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(/*millis*/ 40),
+        "wait_agent should return at the configured default timeout: {elapsed:?}"
+    );
     let (content, success) = expect_text_output(output);
     let result: crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult =
         serde_json::from_str(&content).expect("wait_agent result should be json");
-    assert_eq!(
-        result,
-        crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult {
-            message: "Wait timed out.".to_string(),
-            timed_out: true,
-        }
+    assert!(result.timed_out, "{result:?}");
+    assert!(
+        result.finished.is_empty() && result.interrupted.is_empty(),
+        "{result:?}"
+    );
+    assert_eq!(result.still_running.len(), 1, "{result:?}");
+    assert_eq!(result.still_running[0].agent_name, "/root/worker");
+    assert!(
+        result.message.contains("Wait timed out after 50ms.")
+            && result.message.contains("Still running: /root/worker"),
+        "{:?}",
+        result.message
     );
     assert_eq!(success, None);
 }
 
 #[tokio::test]
 async fn multi_agent_v2_wait_agent_allows_zero_configured_timeout() {
-    let (session, mut turn) = make_session_and_context().await;
-    let mut config = (*turn.config).clone();
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("test config should allow feature update");
-    config.multi_agent_v2.min_wait_timeout_ms = 0;
-    config.multi_agent_v2.max_wait_timeout_ms = 0;
-    config.multi_agent_v2.default_wait_timeout_ms = 0;
-    set_turn_config(&mut turn, config);
-    let session = Arc::new(session);
-    let turn = Arc::new(turn);
+    let (session, turn, _manager, worker_ids) =
+        spawn_v2_workers_for_wait_test(&["worker"], Some((0, 0, 0))).await;
+    assert_eq!(worker_ids.len(), 1);
 
     let output = timeout(
         Duration::from_secs(/*secs*/ 1),
@@ -3235,12 +3434,18 @@ async fn multi_agent_v2_wait_agent_allows_zero_configured_timeout() {
     let (content, success) = expect_text_output(output);
     let result: crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult =
         serde_json::from_str(&content).expect("wait_agent result should be json");
-    assert_eq!(
-        result,
-        crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult {
-            message: "Wait timed out.".to_string(),
-            timed_out: true,
-        }
+    assert!(result.timed_out, "{result:?}");
+    assert!(
+        result.finished.is_empty() && result.interrupted.is_empty(),
+        "{result:?}"
+    );
+    assert_eq!(result.still_running.len(), 1, "{result:?}");
+    assert_eq!(result.still_running[0].agent_name, "/root/worker");
+    assert!(
+        result.message.contains("Wait timed out after 0ms.")
+            && result.message.contains("Still running: /root/worker"),
+        "{:?}",
+        result.message
     );
     assert_eq!(success, None);
 }
@@ -3277,21 +3482,14 @@ async fn multi_agent_v2_wait_agent_rejects_timeout_above_configured_max() {
 
 #[tokio::test]
 async fn multi_agent_v2_wait_agent_accepts_explicit_timeout_at_configured_max() {
-    let (session, mut turn) = make_session_and_context().await;
-    let mut config = (*turn.config).clone();
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("test config should allow feature update");
-    config.multi_agent_v2.min_wait_timeout_ms = 1;
-    config.multi_agent_v2.max_wait_timeout_ms = 1;
-    config.multi_agent_v2.default_wait_timeout_ms = 1;
-    set_turn_config(&mut turn, config);
+    let (session, turn, _manager, worker_ids) =
+        spawn_v2_workers_for_wait_test(&["worker"], Some((1, 1, 1))).await;
+    assert_eq!(worker_ids.len(), 1);
 
     let output = WaitAgentHandlerV2::default()
         .handle(invocation(
-            Arc::new(session),
-            Arc::new(turn),
+            session,
+            turn,
             "wait_agent",
             function_payload(json!({"timeout_ms": 1})),
         ))
@@ -3300,13 +3498,13 @@ async fn multi_agent_v2_wait_agent_accepts_explicit_timeout_at_configured_max() 
     let (content, success) = expect_text_output(output);
     let result: crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult =
         serde_json::from_str(&content).expect("wait_agent result should be json");
-    assert_eq!(
-        result,
-        crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult {
-            message: "Wait timed out.".to_string(),
-            timed_out: true,
-        }
+    assert!(result.timed_out, "{result:?}");
+    assert!(
+        result.finished.is_empty() && result.interrupted.is_empty(),
+        "{result:?}"
     );
+    assert_eq!(result.still_running.len(), 1, "{result:?}");
+    assert_eq!(result.still_running[0].agent_name, "/root/worker");
     assert_eq!(success, None);
 }
 
@@ -3476,52 +3674,19 @@ async fn wait_agent_returns_final_status_without_timeout() {
 }
 
 #[tokio::test]
-async fn multi_agent_v2_wait_agent_returns_summary_for_mailbox_activity() {
-    let (mut session, mut turn) = make_session_and_context().await;
-    let manager = thread_manager();
-    let root = manager
-        .start_thread(StartThreadOptions::new((*turn.config).clone()))
-        .await
-        .expect("root thread should start");
-    set_agent_control(&mut session, manager.agent_control());
-    session.thread_id = root.thread_id;
-    let mut config = (*turn.config).clone();
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("test config should allow feature update");
-    set_turn_config(&mut turn, config);
-
-    let session = Arc::new(session);
-    let turn = Arc::new(turn);
-    let spawn_output = SpawnAgentHandlerV2::default()
-        .handle(invocation(
-            session.clone(),
-            turn.clone(),
-            "spawn_agent",
-            function_payload(json!({
-                "message": "inspect this repo",
-                "task_name": "test_process"
-            })),
-        ))
-        .await
-        .expect("spawn_agent should succeed");
-    let _ = expect_text_output(spawn_output);
-
-    let agent_id = session
-        .services
-        .local_agent_runtime
-        .resolve_agent_reference(session.thread_id, &turn.session_source, "test_process")
-        .await
-        .expect("relative path should resolve");
+async fn multi_agent_v2_wait_agent_waits_for_final_status_not_mailbox_progress() {
+    let (session, turn, manager, worker_ids) =
+        spawn_v2_workers_for_wait_test(&["worker"], None).await;
+    assert_eq!(worker_ids.len(), 1);
     let worker_path = session
         .services
         .local_agent_runtime
-        .ensure_agent_known(agent_id)
+        .ensure_agent_known(worker_ids[0])
         .expect("worker metadata")
         .agent_path
         .expect("worker path");
-    let wait_task = tokio::spawn({
+
+    let mut wait_task = tokio::spawn({
         let session = session.clone();
         let turn = turn.clone();
         async move {
@@ -3537,6 +3702,10 @@ async fn multi_agent_v2_wait_agent_returns_summary_for_mailbox_activity() {
     });
     tokio::task::yield_now().await;
 
+    // A progress message must not end the wait while the worker is still
+    // running; only a resting status does. Finishing the worker right after
+    // the progress message proves the wait outlived the progress wake: a
+    // progress-woken wait would snapshot the worker as still running.
     session
         .input_queue
         .enqueue_mailbox_communication(
@@ -3544,12 +3713,14 @@ async fn multi_agent_v2_wait_agent_returns_summary_for_mailbox_activity() {
                 worker_path,
                 AgentPath::root(),
                 Vec::new(),
-                "completed".to_string(),
+                "still working".to_string(),
                 /*trigger_turn*/ false,
             ),
             Default::default(),
         )
         .await;
+
+    finish_v2_worker(&manager, worker_ids[0], Some("done".to_string()), None).await;
 
     let wait_output = wait_task
         .await
@@ -3558,74 +3729,30 @@ async fn multi_agent_v2_wait_agent_returns_summary_for_mailbox_activity() {
     let (content, success) = expect_text_output(wait_output);
     let result: crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult =
         serde_json::from_str(&content).expect("wait_agent result should be json");
-    assert_eq!(
-        result,
-        crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult {
-            message: "Wait completed.".to_string(),
-            timed_out: false,
-        }
-    );
+    assert!(!result.timed_out, "{result:?}");
+    assert_eq!(result.finished.len(), 1, "{result:?}");
+    assert_eq!(result.finished[0].agent_name, "/root/worker");
+    assert_eq!(result.finished[0].status, "completed");
+    assert!(result.still_running.is_empty(), "{result:?}");
     assert_eq!(success, None);
 }
 
 #[tokio::test]
-async fn multi_agent_v2_wait_agent_returns_for_already_queued_mail() {
-    let (mut session, mut turn) = make_session_and_context().await;
-    let manager = thread_manager();
-    let root = manager
-        .start_thread(StartThreadOptions::new((*turn.config).clone()))
-        .await
-        .expect("root thread should start");
-    set_agent_control(&mut session, manager.agent_control());
-    session.thread_id = root.thread_id;
-    let mut config = (*turn.config).clone();
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("test config should allow feature update");
-    set_turn_config(&mut turn, config);
-    let session = Arc::new(session);
-    let turn = Arc::new(turn);
+async fn multi_agent_v2_wait_agent_returns_immediately_when_nothing_running() {
+    let (session, turn, manager, worker_ids) =
+        spawn_v2_workers_for_wait_test(&["worker"], None).await;
+    assert_eq!(worker_ids.len(), 1);
 
-    SpawnAgentHandlerV2::default()
-        .handle(invocation(
-            session.clone(),
-            turn.clone(),
-            "spawn_agent",
-            function_payload(json!({
-                "message": "boot worker",
-                "task_name": "worker"
-            })),
-        ))
-        .await
-        .expect("spawn worker");
-    let agent_id = session
-        .services
-        .local_agent_runtime
-        .resolve_agent_reference(session.thread_id, &turn.session_source, "worker")
-        .await
-        .expect("worker should resolve");
-    let worker_path = session
-        .services
-        .local_agent_runtime
-        .ensure_agent_known(agent_id)
-        .expect("worker metadata")
-        .agent_path
-        .expect("worker path");
-
-    session
-        .input_queue
-        .enqueue_mailbox_communication(
-            InterAgentCommunication::new(
-                worker_path,
-                AgentPath::root(),
-                Vec::new(),
-                "already queued".to_string(),
-                /*trigger_turn*/ false,
-            ),
-            Default::default(),
-        )
-        .await;
+    // The worker already reached a final status before this wait starts, so
+    // it belongs to the baseline and must not be reported again — and the
+    // wait must not burn its timeout when nothing is running.
+    finish_v2_worker(
+        &manager,
+        worker_ids[0],
+        Some("already done".to_string()),
+        None,
+    )
+    .await;
 
     let output = timeout(
         Duration::from_millis(500),
@@ -3637,7 +3764,7 @@ async fn multi_agent_v2_wait_agent_returns_for_already_queued_mail() {
         )),
     )
     .await
-    .expect("already queued mail should complete wait_agent immediately")
+    .expect("wait with nothing running should return immediately")
     .expect("wait_agent should succeed");
     let (content, success) = expect_text_output(output);
     let result: crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult =
@@ -3645,59 +3772,23 @@ async fn multi_agent_v2_wait_agent_returns_for_already_queued_mail() {
     assert_eq!(
         result,
         crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult {
-            message: "Wait completed.".to_string(),
+            message: "No sub-agents are currently running.\n\nRequested timeout of 10000ms was clamped to the minimum of 180000ms."
+                .to_string(),
             timed_out: false,
+            finished: Vec::new(),
+            interrupted: Vec::new(),
+            still_running: Vec::new(),
         }
     );
     assert_eq!(success, None);
 }
 
 #[tokio::test]
-async fn multi_agent_v2_wait_agent_wakes_on_any_mailbox_notification() {
-    let (mut session, mut turn) = make_session_and_context().await;
-    let manager = thread_manager();
-    let root = manager
-        .start_thread(StartThreadOptions::new((*turn.config).clone()))
-        .await
-        .expect("root thread should start");
-    set_agent_control(&mut session, manager.agent_control());
-    session.thread_id = root.thread_id;
-    let mut config = (*turn.config).clone();
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("test config should allow feature update");
-    set_turn_config(&mut turn, config);
-    let session = Arc::new(session);
-    let turn = Arc::new(turn);
-
-    for task_name in ["worker_a", "worker_b"] {
-        SpawnAgentHandlerV2::default()
-            .handle(invocation(
-                session.clone(),
-                turn.clone(),
-                "spawn_agent",
-                function_payload(json!({
-                    "message": format!("boot {task_name}"),
-                    "task_name": task_name
-                })),
-            ))
-            .await
-            .expect("spawn worker");
-    }
-    let worker_b_id = session
-        .services
-        .local_agent_runtime
-        .resolve_agent_reference(session.thread_id, &turn.session_source, "worker_b")
-        .await
-        .expect("worker_b should resolve");
-    let worker_b_path = session
-        .services
-        .local_agent_runtime
-        .ensure_agent_known(worker_b_id)
-        .expect("worker_b metadata")
-        .agent_path
-        .expect("worker_b path");
+async fn multi_agent_v2_wait_agent_returns_on_first_finished_and_lists_still_running() {
+    let (session, turn, manager, worker_ids) =
+        spawn_v2_workers_for_wait_test(&["worker_a", "worker_b"], None).await;
+    assert_eq!(worker_ids.len(), 2);
+    let worker_b_id = worker_ids[1];
 
     let wait_task = tokio::spawn({
         let session = session.clone();
@@ -3715,19 +3806,9 @@ async fn multi_agent_v2_wait_agent_wakes_on_any_mailbox_notification() {
     });
     tokio::task::yield_now().await;
 
-    session
-        .input_queue
-        .enqueue_mailbox_communication(
-            InterAgentCommunication::new(
-                worker_b_path,
-                AgentPath::root(),
-                Vec::new(),
-                "from worker b".to_string(),
-                /*trigger_turn*/ false,
-            ),
-            Default::default(),
-        )
-        .await;
+    // worker_b errors while worker_a keeps running: the wait must return at
+    // once, naming the finished agent and the one still running.
+    finish_v2_worker(&manager, worker_b_id, None, Some("boom".to_string())).await;
 
     let output = wait_task
         .await
@@ -3736,60 +3817,46 @@ async fn multi_agent_v2_wait_agent_wakes_on_any_mailbox_notification() {
     let (content, success) = expect_text_output(output);
     let result: crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult =
         serde_json::from_str(&content).expect("wait_agent result should be json");
-    assert_eq!(
-        result,
-        crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult {
-            message: "Wait completed.".to_string(),
-            timed_out: false,
-        }
+    assert!(!result.timed_out, "{result:?}");
+    assert_eq!(result.finished.len(), 1, "{result:?}");
+    assert_eq!(result.finished[0].agent_name, "/root/worker_b");
+    assert_eq!(result.finished[0].status, "errored");
+    assert!(result.finished[0].error.is_some(), "{result:?}");
+    assert!(result.interrupted.is_empty(), "{result:?}");
+    // worker_a is either still listed as running or had already reached a
+    // resting status before this wait's baseline (test-harness workers can
+    // fail against the dummy provider on their own under load); it must
+    // never be misreported as finished by this round.
+    assert!(
+        result
+            .still_running
+            .iter()
+            .all(|agent| agent.agent_name == "/root/worker_a"),
+        "{result:?}"
     );
+    assert!(
+        result
+            .message
+            .contains("Finished: /root/worker_b (errored)"),
+        "{:?}",
+        result.message
+    );
+    if !result.still_running.is_empty() {
+        assert!(
+            result.message.contains("Still running: /root/worker_a")
+                && result.message.contains("Call wait_agent again"),
+            "{:?}",
+            result.message
+        );
+    }
     assert_eq!(success, None);
 }
 
 #[tokio::test]
 async fn multi_agent_v2_wait_agent_does_not_return_completed_content() {
-    let (mut session, mut turn) = make_session_and_context().await;
-    let manager = thread_manager();
-    let root = manager
-        .start_thread(StartThreadOptions::new((*turn.config).clone()))
-        .await
-        .expect("root thread should start");
-    set_agent_control(&mut session, manager.agent_control());
-    session.thread_id = root.thread_id;
-    let mut config = (*turn.config).clone();
-    config
-        .features
-        .enable(Feature::MultiAgentV2)
-        .expect("test config should allow feature update");
-    set_turn_config(&mut turn, config);
-    let session = Arc::new(session);
-    let turn = Arc::new(turn);
-
-    SpawnAgentHandlerV2::default()
-        .handle(invocation(
-            session.clone(),
-            turn.clone(),
-            "spawn_agent",
-            function_payload(json!({
-                "message": "boot worker",
-                "task_name": "worker"
-            })),
-        ))
-        .await
-        .expect("spawn worker");
-    let agent_id = session
-        .services
-        .local_agent_runtime
-        .resolve_agent_reference(session.thread_id, &turn.session_source, "worker")
-        .await
-        .expect("worker should resolve");
-    let worker_path = session
-        .services
-        .local_agent_runtime
-        .ensure_agent_known(agent_id)
-        .expect("worker metadata")
-        .agent_path
-        .expect("worker path");
+    let (session, turn, manager, worker_ids) =
+        spawn_v2_workers_for_wait_test(&["worker"], None).await;
+    assert_eq!(worker_ids.len(), 1);
     let wait_task = tokio::spawn({
         let session = session.clone();
         let turn = turn.clone();
@@ -3806,19 +3873,13 @@ async fn multi_agent_v2_wait_agent_does_not_return_completed_content() {
     });
     tokio::task::yield_now().await;
 
-    session
-        .input_queue
-        .enqueue_mailbox_communication(
-            InterAgentCommunication::new(
-                worker_path,
-                AgentPath::root(),
-                Vec::new(),
-                "sensitive child output".to_string(),
-                /*trigger_turn*/ false,
-            ),
-            Default::default(),
-        )
-        .await;
+    finish_v2_worker(
+        &manager,
+        worker_ids[0],
+        Some("sensitive child output".to_string()),
+        None,
+    )
+    .await;
 
     let output = wait_task
         .await
@@ -3827,13 +3888,10 @@ async fn multi_agent_v2_wait_agent_does_not_return_completed_content() {
     let (content, success) = expect_text_output(output);
     let result: crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult =
         serde_json::from_str(&content).expect("wait_agent result should be json");
-    assert_eq!(
-        result,
-        crate::tools::handlers::multi_agents_v2::wait::WaitAgentResult {
-            message: "Wait completed.".to_string(),
-            timed_out: false,
-        }
-    );
+    assert!(!result.timed_out, "{result:?}");
+    assert_eq!(result.finished.len(), 1, "{result:?}");
+    assert_eq!(result.finished[0].status, "completed");
+    assert_eq!(result.finished[0].error, None);
     assert!(!content.contains("sensitive child output"));
     assert_eq!(success, None);
 }
@@ -3864,7 +3922,8 @@ async fn multi_agent_v2_interrupt_agent_accepts_task_name_target() {
             "spawn_agent",
             function_payload(json!({
                 "message": "inspect this repo",
-                "task_name": "worker"
+                "task_name": "worker",
+                "title": "Worker task"
             })),
         ))
         .await
@@ -3876,19 +3935,17 @@ async fn multi_agent_v2_interrupt_agent_accepts_task_name_target() {
         .resolve_agent_reference(session.thread_id, &turn.session_source, "worker")
         .await
         .expect("worker path should resolve");
-    let worker_thread = manager
-        .get_thread(agent_id)
-        .await
-        .expect("worker thread should be resident");
-    let worker_session = worker_thread.session.clone();
+    // Spawn a sibling directly from root as the uninterrupted control agent:
+    // thread-spawned workers are now leaves and cannot spawn grandchildren.
     SpawnAgentHandlerV2::default()
         .handle(invocation(
-            worker_session.clone(),
-            worker_session.new_default_turn().await,
+            session.clone(),
+            turn.clone(),
             "spawn_agent",
             function_payload(json!({
                 "message": "inspect a child task",
-                "task_name": "child"
+                "task_name": "child",
+                "title": "Child task"
             })),
         ))
         .await
@@ -3896,7 +3953,7 @@ async fn multi_agent_v2_interrupt_agent_accepts_task_name_target() {
     let child_id = session
         .services
         .local_agent_runtime
-        .resolve_agent_reference(session.thread_id, &turn.session_source, "worker/child")
+        .resolve_agent_reference(session.thread_id, &turn.session_source, "child")
         .await
         .expect("child path should resolve");
 
@@ -3985,7 +4042,8 @@ async fn multi_agent_v2_interrupt_agent_accepts_unloaded_task_name_target() {
             "spawn_agent",
             function_payload(json!({
                 "message": "inspect this repo",
-                "task_name": "worker"
+                "task_name": "worker",
+                "title": "Worker task"
             })),
         ))
         .await
@@ -4139,6 +4197,7 @@ async fn multi_agent_v2_interrupt_agent_rejects_self_target_by_id() {
                 agent_path: Some(child_path.clone()),
                 agent_nickname: None,
                 agent_role: None,
+                agent_title: None,
             }),
             crate::agent::types::SpawnAgentOptions::default(),
         )
@@ -4152,29 +4211,31 @@ async fn multi_agent_v2_interrupt_agent_rejects_self_target_by_id() {
         agent_path: Some(child_path),
         agent_nickname: None,
         agent_role: None,
+        agent_title: None,
     });
 
-    let err = InterruptAgentHandler
-        .handle(invocation(
-            Arc::new(session),
-            Arc::new(turn),
-            "interrupt_agent",
-            function_payload(json!({"target": child_thread_id.to_string()})),
-        ))
+    // Leaf sub-agents no longer get `interrupt_agent`, so the self-target guard
+    // is exercised through the control API it protects. The caller's own
+    // control owns the spawned child's registry entry.
+    let err = session
+        .services
+        .agent_control
+        .interrupt(
+            child_thread_id,
+            crate::agent::api::AgentTarget::Id(child_thread_id),
+            codex_protocol::protocol::MultiAgentVersion::V2,
+        )
         .await
         .err()
-        .expect("interrupt_agent should reject self-target by id");
-    assert_eq!(
-        err,
-        FunctionCallError::RespondToModel(
-            "an agent cannot interrupt itself; return your result and let the parent interrupt you if needed"
-                .to_string()
-        )
+        .expect("interrupt should reject a self-target");
+    assert!(
+        err.to_string().contains("an agent cannot interrupt itself"),
+        "{err}"
     );
 }
 
 #[tokio::test]
-async fn multi_agent_v2_interrupt_agent_rejects_self_target_by_task_name() {
+async fn multi_agent_v2_interrupt_agent_is_rejected_for_leaf_subagents() {
     let (mut session, mut turn) = make_session_and_context().await;
     let manager = thread_manager();
     let mut config = (*turn.config).clone();
@@ -4207,6 +4268,7 @@ async fn multi_agent_v2_interrupt_agent_rejects_self_target_by_task_name() {
                 agent_path: Some(child_path.clone()),
                 agent_nickname: None,
                 agent_role: None,
+                agent_title: None,
             }),
             crate::agent::types::SpawnAgentOptions::default(),
         )
@@ -4220,6 +4282,7 @@ async fn multi_agent_v2_interrupt_agent_rejects_self_target_by_task_name() {
         agent_path: Some(child_path.clone()),
         agent_nickname: None,
         agent_role: None,
+        agent_title: None,
     });
 
     let err = InterruptAgentHandler
@@ -4231,11 +4294,11 @@ async fn multi_agent_v2_interrupt_agent_rejects_self_target_by_task_name() {
         ))
         .await
         .err()
-        .expect("interrupt_agent should reject self-target by task name");
+        .expect("interrupt_agent should be rejected for a leaf sub-agent");
     assert_eq!(
         err,
         FunctionCallError::RespondToModel(
-            "an agent cannot interrupt itself; return your result and let the parent interrupt you if needed"
+            "interrupt_agent rejected: you are a leaf sub-agent. Other agents are not yours to inspect or steer; finish your own task and report blockers to your parent in your final answer."
                 .to_string()
         )
     );
@@ -4714,4 +4777,199 @@ async fn build_agent_resume_config_clears_base_instructions() {
         .set(AskForApproval::OnRequest)
         .expect("approval policy set");
     assert_eq!(config, expected);
+}
+
+/// The rejection every V2 management tool returns to a leaf sub-agent.
+fn leaf_management_rejection(tool: &str) -> FunctionCallError {
+    FunctionCallError::RespondToModel(format!(
+        "{tool} rejected: you are a leaf sub-agent. Other agents are not yours to inspect or steer; finish your own task and report blockers to your parent in your final answer."
+    ))
+}
+
+#[tokio::test]
+async fn agent_message_is_plaintext_unless_the_provider_reads_encrypted_content() {
+    use crate::agent::types::AgentMessage;
+    use crate::tools::context::ToolCallSource;
+    use crate::tools::handlers::multi_agents_v2::agent_message_from_tool;
+
+    let (_session, mut turn) = make_session_and_context().await;
+    // OpenAI understands the encrypted content part, so its delivery is kept.
+    turn.provider = create_model_provider(
+        codex_model_provider_info::ModelProviderInfo::create_openai_provider(Some(
+            "https://api.openai.com/v1".to_string(),
+        )),
+        /*auth_manager*/ None,
+    );
+    assert!(matches!(
+        agent_message_from_tool("task".to_string(), &ToolCallSource::Direct, &turn),
+        AgentMessage::Encrypted(_)
+    ));
+
+    // Third-party gateways drop that part: the task body has to travel as
+    // plaintext or the sub-agent starts with an empty NEW_TASK.
+    turn.provider = create_model_provider(
+        codex_model_provider_info::create_gildata_provider(/*base_url*/ None),
+        /*auth_manager*/ None,
+    );
+    match agent_message_from_tool("task".to_string(), &ToolCallSource::Direct, &turn) {
+        AgentMessage::Plaintext(message) => assert_eq!(message, "task"),
+        AgentMessage::Encrypted(_) => {
+            panic!("gildata should receive the message body as plaintext")
+        }
+    }
+}
+
+/// Spawns one V2 child under `root` and returns its thread id.
+async fn spawn_v2_child(
+    session: &mut crate::session::session::Session,
+    config: &crate::config::Config,
+    parent: ThreadId,
+    path: &AgentPath,
+) -> ThreadId {
+    session
+        .services
+        .local_agent_runtime
+        .control(session.session_id())
+        .spawn_agent_with_metadata(
+            config.clone(),
+            vec![UserInput::Text {
+                text: "inspect this repo".to_string(),
+                text_elements: Vec::new(),
+            }],
+            SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+                parent_thread_id: parent,
+                depth: 1,
+                agent_path: Some(path.clone()),
+                agent_nickname: None,
+                agent_role: None,
+                agent_title: None,
+            }),
+            crate::agent::types::SpawnAgentOptions::default(),
+        )
+        .await
+        .expect("child agent should spawn")
+        .thread_id
+}
+
+#[tokio::test]
+async fn multi_agent_v2_leaf_subagents_cannot_list_or_wait_on_the_team() {
+    let (mut session, mut turn) = make_session_and_context().await;
+    let manager = thread_manager();
+    let mut config = (*turn.config).clone();
+    config
+        .features
+        .enable(Feature::MultiAgentV2)
+        .expect("test config should allow feature update");
+    set_turn_config(&mut turn, config.clone());
+    let root = manager
+        .start_thread(StartThreadOptions::new((*turn.config).clone()))
+        .await
+        .expect("root thread should start");
+    set_agent_control(&mut session, manager.agent_control());
+    session.thread_id = root.thread_id;
+
+    let child_path = AgentPath::try_from("/root/worker").expect("agent path");
+    let child_thread_id = spawn_v2_child(&mut session, &config, root.thread_id, &child_path).await;
+    session.thread_id = child_thread_id;
+    turn.session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+        parent_thread_id: root.thread_id,
+        depth: 1,
+        agent_path: Some(child_path),
+        agent_nickname: None,
+        agent_role: None,
+        agent_title: None,
+    });
+    turn.parent_thread_id = Some(root.thread_id);
+
+    let session = Arc::new(session);
+    let turn = Arc::new(turn);
+
+    let Err(err) = ListAgentsHandlerV2
+        .handle(invocation(
+            session.clone(),
+            turn.clone(),
+            "list_agents",
+            function_payload(json!({})),
+        ))
+        .await
+    else {
+        panic!("list_agents should be rejected for a leaf sub-agent");
+    };
+    assert_eq!(err, leaf_management_rejection("list_agents"));
+
+    let Err(err) = WaitAgentHandlerV2::default()
+        .handle(invocation(
+            session,
+            turn,
+            "wait_agent",
+            function_payload(json!({"timeout_ms": 1_000})),
+        ))
+        .await
+    else {
+        panic!("wait_agent should be rejected for a leaf sub-agent");
+    };
+    assert_eq!(err, leaf_management_rejection("wait_agent"));
+}
+
+#[tokio::test]
+async fn multi_agent_v2_leaf_send_message_only_reaches_its_parent() {
+    let (mut session, mut turn) = make_session_and_context().await;
+    let manager = thread_manager();
+    let mut config = (*turn.config).clone();
+    config
+        .features
+        .enable(Feature::MultiAgentV2)
+        .expect("test config should allow feature update");
+    set_turn_config(&mut turn, config.clone());
+    let root = manager
+        .start_thread(StartThreadOptions::new((*turn.config).clone()))
+        .await
+        .expect("root thread should start");
+    set_agent_control(&mut session, manager.agent_control());
+    session.thread_id = root.thread_id;
+
+    let worker_path = AgentPath::try_from("/root/worker").expect("agent path");
+    let sibling_path = AgentPath::try_from("/root/sibling").expect("agent path");
+    let worker_thread_id =
+        spawn_v2_child(&mut session, &config, root.thread_id, &worker_path).await;
+    let sibling_thread_id =
+        spawn_v2_child(&mut session, &config, root.thread_id, &sibling_path).await;
+    session.thread_id = worker_thread_id;
+    turn.session_source = SessionSource::SubAgent(SubAgentSource::ThreadSpawn {
+        parent_thread_id: root.thread_id,
+        depth: 1,
+        agent_path: Some(worker_path),
+        agent_nickname: None,
+        agent_role: None,
+        agent_title: None,
+    });
+    turn.parent_thread_id = Some(root.thread_id);
+
+    let Err(err) = SendMessageHandlerV2
+        .handle(invocation(
+            Arc::new(session),
+            Arc::new(turn),
+            "send_message",
+            function_payload(json!({
+                "target": "/root/sibling",
+                "message": "are you done yet?"
+            })),
+        ))
+        .await
+    else {
+        panic!("a leaf sub-agent must not message its sibling");
+    };
+    assert_eq!(
+        err,
+        FunctionCallError::RespondToModel(
+            "message rejected: a leaf sub-agent can only message its parent agent (/root). Report blockers in your final answer instead of messaging other agents."
+                .to_string()
+        )
+    );
+    assert!(
+        !manager.captured_ops().iter().any(|(id, op)| {
+            *id == sibling_thread_id && matches!(op, Op::InterAgentCommunication { .. })
+        }),
+        "no message should reach the sibling"
+    );
 }

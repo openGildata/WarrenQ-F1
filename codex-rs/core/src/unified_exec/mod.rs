@@ -56,6 +56,8 @@ mod process_state;
 mod shell_snapshot;
 mod stdin_approval;
 
+pub(crate) use head_tail_buffer::OmittedBytesSink;
+
 pub(crate) fn set_deterministic_process_ids_for_tests(enabled: bool) {
     process_manager::set_deterministic_process_ids_for_tests(enabled);
 }

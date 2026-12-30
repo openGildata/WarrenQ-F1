@@ -178,7 +178,7 @@ async fn root_service_tier_change_updates_existing_subagent(
         SPAWN_CALL_ID,
         json!({
             "message": CHILD_PROMPT,
-            "task_name": "worker",
+            "task_name": "worker", "title": "Worker task",
             "agent_type": PRIORITY_ROLE,
             "fork_turns": "none",
         }),
@@ -291,7 +291,7 @@ async fn root_service_tier_change_updates_existing_subagent(
         FRESH_SPAWN_CALL_ID,
         json!({
             "message": FRESH_CHILD_PROMPT,
-            "task_name": "fresh",
+            "task_name": "fresh", "title": "Fresh task",
             "agent_type": PRIORITY_ROLE,
             "fork_turns": "none",
         }),
@@ -326,7 +326,7 @@ async fn evicted_role_subagent_uses_root_service_tier_after_reload() -> Result<(
         SPAWN_CALL_ID,
         json!({
             "message": CHILD_PROMPT,
-            "task_name": "original",
+            "task_name": "original", "title": "Original task",
             "agent_type": PRIORITY_ROLE,
             "fork_turns": "none",
         }),
@@ -346,7 +346,7 @@ async fn evicted_role_subagent_uses_root_service_tier_after_reload() -> Result<(
         FRESH_SPAWN_CALL_ID,
         json!({
             "message": FRESH_CHILD_PROMPT,
-            "task_name": "replacement",
+            "task_name": "replacement", "title": "Replacement task",
             "fork_turns": "none",
         }),
     )

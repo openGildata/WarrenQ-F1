@@ -33,6 +33,10 @@ pub struct SpawnAgentToolOptions {
     pub multi_agent_version: MultiAgentVersion,
     pub model_catalog_in_context: bool,
     pub usage_hint_text: Option<String>,
+    /// Whether `wait_agent` is registered for this turn. The spawn description's
+    /// completion-gate guidance must not tell the model to call a tool that
+    /// will not be present.
+    pub wait_agent_enabled: bool,
 }
 
 impl Default for SpawnAgentToolOptions {
@@ -46,6 +50,7 @@ impl Default for SpawnAgentToolOptions {
             multi_agent_version: MultiAgentVersion::Disabled,
             model_catalog_in_context: false,
             usage_hint_text: None,
+            wait_agent_enabled: true,
         }
     }
 }
@@ -99,7 +104,11 @@ pub fn create_spawn_agent_tool_v1(options: SpawnAgentToolOptions) -> ToolSpec {
             ),
             strict: false,
             defer_loading: None,
-            parameters: JsonSchema::object(properties, /*required*/ None, Some(false.into())),
+            parameters: JsonSchema::object(
+                properties,
+                Some(vec!["message".to_string()]),
+                Some(false.into()),
+            ),
             output_schema: Some(spawn_agent_output_schema_v1().into()),
         })],
     })
@@ -133,7 +142,14 @@ pub fn create_spawn_agent_tool_v2(
     properties.insert(
         "task_name".to_string(),
         JsonSchema::string(Some(
-            "Task name for the new agent. Use lowercase letters, digits, and underscores."
+            "Machine task name for the new agent, used to build its canonical path. Use lowercase letters, digits, and underscores."
+                .to_string(),
+        )),
+    );
+    properties.insert(
+        "title".to_string(),
+        JsonSchema::string(Some(
+            "Short user-facing title for this subtask, shown in the UI instead of the machine task path (for example: 获取需求数据). Required, non-empty, one short phrase without `/` or newlines."
                 .to_string(),
         )),
     );
@@ -148,13 +164,18 @@ pub fn create_spawn_agent_tool_v2(
                 .then_some(SPAWN_AGENT_MODEL_CATALOG_GUIDANCE),
             inherited_model_guidance,
             options.usage_hint_text,
+            options.wait_agent_enabled,
             description_override,
         ),
         strict: false,
         defer_loading: None,
         parameters: JsonSchema::object(
             properties,
-            Some(vec!["task_name".to_string(), "message".to_string()]),
+            Some(vec![
+                "task_name".to_string(),
+                "title".to_string(),
+                "message".to_string(),
+            ]),
             Some(false.into()),
         ),
         output_schema: Some(
@@ -303,7 +324,7 @@ pub fn create_wait_agent_tool_v1(options: WaitAgentTimeoutOptions) -> ToolSpec {
 pub fn create_wait_agent_tool_v2(options: WaitAgentTimeoutOptions) -> ToolSpec {
     ToolSpec::Function(ResponsesApiTool {
         name: "wait_agent".to_string(),
-        description: "Wait for a mailbox update from any live agent, including queued messages and final-status notifications. The wait also ends early when new user input is steered into the active turn. Does not return the content; returns either a summary of which agents have updates (if any), an interruption summary for steered input, or a timeout summary if no activity arrives before the deadline."
+        description: "Wait until any sub-agent in this tree reaches a final status (completed, errored, shutdown) or is interrupted, new steered user input arrives, or the timeout elapses; returns immediately when no sub-agent is running. The result lists the sub-agents that finished during this wait (name and status, plus the error text for errored agents — completed message content is delivered separately), those interrupted, and those still running. While any required sub-agent is still running, call `wait_agent` again. Prefer long timeouts (minutes) over busy polling."
             .to_string(),
         strict: false,
         defer_loading: None,
@@ -536,19 +557,63 @@ fn wait_output_schema_v1() -> Value {
 }
 
 fn wait_output_schema_v2() -> Value {
+    let named_status_items = || {
+        json!({
+            "type": "object",
+            "properties": {
+                "agent_name": {
+                    "type": "string",
+                    "description": "Canonical task name of the sub-agent."
+                },
+                "status": {
+                    "type": "string",
+                    "description": "The sub-agent's status (completed, errored, shutdown, interrupted, running, pending_init)."
+                }
+            },
+            "required": ["agent_name", "status"],
+            "additionalProperties": false
+        })
+    };
     json!({
         "type": "object",
         "properties": {
             "message": {
                 "type": "string",
-                "description": "Brief wait summary without the agent's final content, including any timeout adjustment."
+                "description": "Human-readable summary naming finished, interrupted, and still-running sub-agents, including any timeout adjustment."
             },
             "timed_out": {
                 "type": "boolean",
-                "description": "Whether the wait call returned because no mailbox update arrived before the timeout."
+                "description": "Whether the wait returned because the timeout elapsed before any sub-agent reached a final or interrupted status."
+            },
+            "finished": {
+                "type": "array",
+                "description": "Sub-agents that reached a final status during this wait. Completed message content is delivered separately; errored agents carry the error text.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "agent_name": named_status_items()["properties"]["agent_name"].clone(),
+                        "status": named_status_items()["properties"]["status"].clone(),
+                        "error": {
+                            "type": "string",
+                            "description": "Failure details, present only for errored agents."
+                        }
+                    },
+                    "required": ["agent_name", "status"],
+                    "additionalProperties": false
+                }
+            },
+            "interrupted": {
+                "type": "array",
+                "description": "Sub-agents interrupted during this wait; they need a follow-up task or another wait call.",
+                "items": named_status_items()
+            },
+            "still_running": {
+                "type": "array",
+                "description": "Sub-agents still running when this wait returned; call wait_agent again to keep waiting for them.",
+                "items": named_status_items()
             }
         },
-        "required": ["message", "timed_out"],
+        "required": ["message", "timed_out", "finished", "interrupted", "still_running"],
         "additionalProperties": false
     })
 }
@@ -612,7 +677,7 @@ fn spawn_agent_common_properties_v1(agent_type_description: &str) -> BTreeMap<St
         (
             "message".to_string(),
             JsonSchema::string(Some(
-                "Initial plain-text task for the new agent. Use either message or items."
+                "Initial plain-text task for the new agent. Required and must be non-empty: a self-contained task stating goal, scope/files, deliverables, and acceptance criteria. `items` cannot replace `message`."
                     .to_string(),
             )),
         ),
@@ -651,7 +716,40 @@ fn spawn_agent_common_properties_v2(agent_type_description: &str) -> BTreeMap<St
         (
             "message".to_string(),
             JsonSchema::string(Some(
-                "Initial plain-text task for the new agent.".to_string(),
+                "Initial plain-text task for the new agent. Required, non-empty, and self-contained: state Goal, Scope/files, Deliverables, and Acceptance criteria. The goal/scope/deliverables/acceptance_criteria fields may supplement this message but cannot replace it. With fork_turns=\"none\" the child inherits no parent history, so restate all needed context here."
+                    .to_string(),
+            ))
+            .with_encrypted(),
+        ),
+        (
+            "goal".to_string(),
+            JsonSchema::string(Some(
+                "Structured task goal for the new agent. Optional individually; when present it must be non-empty and is prepended to the required `message` as a labeled section. It cannot replace `message`; with fork_turns=\"none\", supply all four structured fields or state the sections in `message`."
+                    .to_string(),
+            ))
+            .with_encrypted(),
+        ),
+        (
+            "scope".to_string(),
+            JsonSchema::string(Some(
+                "Structured scope/files for the new agent: the exact files or areas it may touch. Optional individually; when present it must be non-empty."
+                    .to_string(),
+            ))
+            .with_encrypted(),
+        ),
+        (
+            "deliverables".to_string(),
+            JsonSchema::string(Some(
+                "Structured deliverables the new agent must produce. Optional individually; when present it must be non-empty."
+                    .to_string(),
+            ))
+            .with_encrypted(),
+        ),
+        (
+            "acceptance_criteria".to_string(),
+            JsonSchema::string(Some(
+                "Structured acceptance criteria the new agent's result must satisfy. Optional individually; when present it must be non-empty."
+                    .to_string(),
             ))
             .with_encrypted(),
         ),
@@ -735,37 +833,18 @@ fn spawn_agent_tool_description(
         {tool_description}
 This spawn_agent tool provides you access to sub-agents that inherit your current model by default. Do not set the `model` field unless the user explicitly asks for a different model. You should follow the rules and guidelines below to use this tool.
 
-Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work.
-Requests for depth, thoroughness, research, investigation, or detailed codebase analysis do not count as permission to spawn.{agent_role_usage_hint}
-
-### When to delegate vs. do the subtask yourself
-- First, quickly analyze the overall user task and form a succinct high-level plan. Identify which tasks are immediate blockers on the critical path, and which tasks are sidecar tasks that are needed but can run in parallel without blocking the next local step. As part of that plan, explicitly decide what immediate task you should do locally right now. Do this planning step before delegating to agents so you do not hand off the immediate blocking task to a submodel and then waste time waiting on it.
-- Use a subagent when a subtask is easy enough for it to handle and can run in parallel with your local work. Prefer delegating concrete, bounded sidecar tasks that materially advance the main task without blocking your immediate next local step.
-- Do not delegate urgent blocking work when your immediate next step depends on that result. If the very next action is blocked on that task, the main rollout should usually do it locally to keep the critical path moving.
-- Keep work local when the subtask is too difficult to delegate well and when it is tightly coupled, urgent, or likely to block your immediate next step.
+Classify before delegating: S (single file/module, <3 steps) and M (2-3 tightly coupled modules or 3-6 steps) - do yourself, do not spawn. L (>=3 modules, >=4 files, >=6 steps, or independent parallel parts) - split into 2-5 self-contained subtasks with disjoint write sets and spawn in parallel, keeping integration and final verification yourself. XL (cross-domain, research + implementation + integration) - spawn explorer sub-agents first, then delegate implementation. Leaf task gate: dispatch only lightweight tasks expected to finish within about 5 minutes (data query, data compute, templated markdown assembly, targeted read-only exploration); state the task kind and expected minutes in the task, and keep larger or generative work (big code generation, long-form writing, open-ended tasks) for yourself or split it smaller first. Sub-agents are leaves and cannot spawn further sub-agents. Anti-duplicate: before spawning again for the same goal, check existing agents; while the same sub-agent is running only wait or send_input it — never spawn a duplicate or renamed copy. Interrupted or Completed-but-insufficient: reuse the same sub-agent via send_input. Only an Errored sub-agent may be retried, preferably by resuming the same one once. Do not spawn when the user asks you not to delegate, for the immediate blocking step, or when delegation cost outweighs the benefit.{agent_role_usage_hint}
 
 ### Designing delegated subtasks
-- Subtasks must be concrete, well-defined, and self-contained.
-- Delegated subtasks must materially advance the main task.
-- Do not duplicate work between the main rollout and delegated subtasks.
-- Avoid issuing multiple delegate calls on the same unresolved thread unless the new delegated task is genuinely different and necessary.
-- Narrow the delegated ask to the concrete output you need next.
-- For coding tasks, prefer delegating concrete code-change worker subtasks over read-only explorer analysis when the subagent can make a bounded patch in a clear write scope.
-- When delegating coding work, instruct the submodel to edit files directly in its forked workspace and list the file paths it changed in the final answer.
-- For code-edit subtasks, decompose work so each delegated task has a disjoint write set.
+- First form a short plan: do the immediate blocking step locally, and delegate only sidecar work that can run in parallel without blocking your next step.
+- Concrete, self-contained subtasks that materially advance the main task; do not duplicate local work, and avoid multiple delegate calls on the same unresolved thread unless genuinely different and necessary.
+- Narrow each ask to the concrete output needed next, with a disjoint write set. For coding, prefer a bounded code-change worker over read-only exploration when the write scope is clear, and instruct it to edit files directly and list the paths it changed.
+- Delegate verification only when it can run in parallel with implementation and is likely to catch a concrete risk before final integration.
 
 ### After you delegate
-- Call wait_agent very sparingly. Only call wait_agent when you need the result immediately for the next critical-path step and you are blocked until it returns.
-- Do not redo delegated subagent tasks yourself; focus on integrating results or tackling non-overlapping work.
-- While the subagent is running in the background, do meaningful non-overlapping work immediately.
-- Do not repeatedly wait by reflex.
-- When a delegated coding task returns, quickly review the uploaded changes, then integrate or refine them.
-
-### Parallel delegation patterns
-- Run multiple independent information-seeking subtasks in parallel when you have distinct questions that can be answered independently.
-- Split implementation into disjoint codebase slices and spawn multiple agents for them in parallel when the write scopes do not overlap.
-- Delegate verification only when it can run in parallel with ongoing implementation and is likely to catch a concrete risk before final integration.
-- The key is to find opportunities to spawn multiple independent subtasks in parallel within the same round, while ensuring each subtask is well-defined, self-contained, and materially advances the main task."#
+- While it runs, do meaningful non-overlapping work; do not busy-poll or redo the delegated task.
+- Completion gate: before your final answer, if it depends on a still-running subagent, call wait_agent with a long timeout and repeat until it reaches a final status — a timeout or empty status is not completion. If it is stuck, send a follow-up or interrupt it; if it still cannot finish, report it unfinished instead of claiming completion.
+- When a delegated coding task returns, quickly review the uploaded changes, then integrate or refine them."#
     )
 }
 
@@ -775,6 +854,7 @@ fn spawn_agent_tool_description_v2(
     model_catalog_guidance: Option<&str>,
     inherited_model_guidance: Option<&str>,
     usage_hint_text: Option<String>,
+    wait_agent_enabled: bool,
     description: Option<&str>,
 ) -> String {
     let model_catalog_guidance = model_catalog_guidance.unwrap_or_default();
@@ -800,7 +880,7 @@ fn spawn_agent_tool_description_v2(
             r#"
 {catalog_prefix}        Spawns an agent to work on the specified task. If your current task is `/root/task1` and you spawn_agent with task_name "task_3" the agent will have canonical task name `/root/task1/task_3`.
 You are then able to refer to this agent as `task_3` or `/root/task1/task_3` interchangeably. However an agent `/root/task2/task_3` would only be able to communicate with this agent via its canonical name `/root/task1/task_3`.
-The spawned agent will have the same tools as you and the ability to spawn its own subagents.
+The spawned agent will have the same tools as you except `spawn_agent`: spawned sub-agents are leaves and cannot spawn further sub-agents.
 {inherited_model_guidance}{catalog_suffix}
 It will be able to send you and other running agents messages, and its final answer will be provided to you when it finishes.
 The new agent's canonical task name will be provided to it along with the message.
@@ -809,6 +889,15 @@ Note that passing `fork_turns="none"` will not pass any surrounding context to t
         )
     };
 
+    let wait_instruction = if wait_agent_enabled {
+        "Completion gate: before your final answer, if it depends on a still-running sub-agent, call `wait_agent` with a long timeout (default/minimum 3 minutes) and repeat until every required sub-agent reaches a final status; a timeout is not completion. If a sub-agent is stuck or interrupted, message or interrupt it, and if it still cannot finish, report it as unfinished."
+    } else {
+        "Completion gate: `wait_agent` is disabled in this deployment. Before your final answer, use `list_agents` to confirm every required sub-agent has reached a final status; if one is still running, do other work and re-check instead of finishing. If a sub-agent is stuck, message or interrupt it, and if it still cannot finish, report it as unfinished."
+    };
+    let completion_gate_guidance = format!(
+        "\nEvery `spawn_agent` call must pass a real task in `message` — never spawn with only a `task_name`. Keep `message` self-contained (Goal, Scope/files, Deliverables, Acceptance criteria); the goal/scope/deliverables/acceptance_criteria fields may supplement it but cannot replace it; with `fork_turns=\"none\"` the child inherits no parent history, so restate all needed context in `message`. Leaf task gate: dispatch only lightweight tasks expected to finish within about 5 minutes — data query, data compute, templated markdown assembly from existing data, or targeted read-only exploration — and state the task kind and expected minutes in `message`. Larger work (big code generation, cross-module refactors, long-form writing, open-ended tasks, or anything expected to take over 5 minutes) stays with you or is split smaller first. Anti-duplicate: before spawning again for the same goal, check `list_agents`. While the same sub-agent is PendingInit/Running, only wait or `send_message` it — never spawn a duplicate or renamed copy. Interrupted, or Completed but insufficient: reuse the same child via `followup_task`. Only an Errored sub-agent may be retried: prefer one `followup_task` to the same child, and spawn one replacement only if it is unavailable, citing the original error. While sub-agents run, do non-overlapping local work. {wait_instruction}\n"
+    );
+    let tool_description = format!("{tool_description}{completion_gate_guidance}");
     if let Some(usage_hint_text) = usage_hint_text {
         return format!(
             r#"
@@ -918,7 +1007,7 @@ fn wait_agent_tool_parameters_v2(options: WaitAgentTimeoutOptions) -> JsonSchema
     let properties = BTreeMap::from([(
         "timeout_ms".to_string(),
         JsonSchema::number(Some(format!(
-            "Timeout in milliseconds. Defaults to {}, min {}, max {}.",
+            "Timeout in milliseconds. Defaults to {}, min {}, max {}. Returns as soon as any sub-agent finishes or is interrupted; call again while sub-agents are still running.",
             options.default_timeout_ms, options.min_timeout_ms, options.max_timeout_ms,
         ))),
     )]);

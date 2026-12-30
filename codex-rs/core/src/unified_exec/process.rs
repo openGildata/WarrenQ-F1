@@ -33,6 +33,7 @@ use super::UNIFIED_EXEC_OUTPUT_MAX_BYTES;
 use super::UNIFIED_EXEC_OUTPUT_MAX_TOKENS;
 use super::UnifiedExecError;
 use super::head_tail_buffer::HeadTailBuffer;
+use super::head_tail_buffer::OmittedBytesSink;
 use super::process_state::ProcessState;
 use crate::shell_snapshot::ShellSnapshotFile;
 
@@ -117,9 +118,17 @@ impl std::fmt::Debug for UnifiedExecProcess {
 }
 
 impl UnifiedExecProcess {
-    fn new(process_handle: ProcessHandle, sandbox_type: Option<SandboxType>) -> Self {
+    fn new(
+        process_handle: ProcessHandle,
+        sandbox_type: Option<SandboxType>,
+        spill_sink: Option<Box<dyn OmittedBytesSink>>,
+    ) -> Self {
+        let mut buffers = OutputBuffers::default();
+        if let Some(sink) = spill_sink {
+            buffers.transcript.set_omitted_sink(sink);
+        }
         let output = OutputHandles {
-            output_buffer: Arc::new(Mutex::new(OutputBuffers::default())),
+            output_buffer: Arc::new(Mutex::new(buffers)),
             output_notify: Arc::new(Notify::new()),
             output_closed: Arc::new(AtomicBool::new(false)),
             output_closed_notify: Arc::new(Notify::new()),
@@ -340,6 +349,7 @@ impl UnifiedExecProcess {
     pub(super) async fn from_spawned(
         spawned: SpawnedPty,
         sandbox_type: SandboxType,
+        spill_sink: Option<Box<dyn OmittedBytesSink>>,
     ) -> Result<Self, UnifiedExecError> {
         let SpawnedPty {
             session: process_handle,
@@ -351,6 +361,7 @@ impl UnifiedExecProcess {
         let mut managed = Self::new(
             ProcessHandle::Local(Box::new(process_handle)),
             Some(sandbox_type),
+            spill_sink,
         );
         managed.output_task = Some(Self::spawn_local_output_task(
             output_rx,
@@ -395,12 +406,13 @@ impl UnifiedExecProcess {
     pub(super) async fn from_exec_server_started(
         started: StartedExecProcess,
         output_drain_policy: OutputDrainPolicy,
+        spill_sink: Option<Box<dyn OmittedBytesSink>>,
     ) -> Result<Self, UnifiedExecError> {
         let process_handle = ProcessHandle::ExecServer(Arc::clone(&started.process));
         // Older peers do not report this field. In that case, skip local
         // classification rather than attributing a violation to a guessed backend.
         let sandbox_type = started.sandbox_type;
-        let mut managed = Self::new(process_handle, sandbox_type);
+        let mut managed = Self::new(process_handle, sandbox_type, spill_sink);
         let output_handles = managed.output_handles().clone();
         managed.output_task = Some(Self::spawn_exec_server_output_task(
             started,

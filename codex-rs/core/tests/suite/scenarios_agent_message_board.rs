@@ -277,7 +277,7 @@ async fn board_is_shared_with_children_and_skips_idle_notices(
             tool(
                 "spawn-worker",
                 "spawn_agent",
-                json!({"task_name":"worker","message":"Say ready.","fork_turns":"none"}),
+                json!({"task_name":"worker","title":"Worker task","message":"Say ready.","fork_turns":"none"}),
             ),
             done(),
             done(),
@@ -423,7 +423,7 @@ async fn board_notifications_do_not_reopen_a_final_answer(after_final: bool) -> 
         response(tool(
             "spawn",
             "spawn_agent",
-            json!({"task_name":"worker","message":"Say ready.","fork_turns":"none"}),
+            json!({"task_name":"worker","title":"Worker task","message":"Say ready.","fork_turns":"none"}),
         )),
         response(done()),
         response(done()),
@@ -647,7 +647,7 @@ async fn board_unsubscribe_survives_post_and_resume_until_resubscribed(
                     "spawn-worker",
                     "collaboration",
                     "spawn_agent",
-                    &json!({"task_name":"worker","message":"Say ready.","fork_turns":"none"})
+                    &json!({"task_name":"worker","title":"Worker task","message":"Say ready.","fork_turns":"none"})
                         .to_string(),
                 )]),
             },

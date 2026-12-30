@@ -398,6 +398,7 @@ async fn thread_id_generator_applies_to_roots_children_and_forks() {
                 agent_path: None,
                 agent_nickname: None,
                 agent_role: None,
+                agent_title: None,
             }),
             SpawnAgentOptions {
                 parent_thread_id: Some(root.thread_id),

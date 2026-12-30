@@ -9,18 +9,18 @@ Absent -> {}
 None
 
 Absent -> {"mode":"explicitRequestOnly"} (role - developer)
-<multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work.</multi_agent_mode>
+<multi_agent_mode>Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work.</multi_agent_mode>
 
 {"mode":"explicitRequestOnly"} -> {"mode":"explicitRequestOnly"}
 None
 
 {"mode":"explicitRequestOnly"} -> {"mode":"proactive"} (role - developer)
-<multi_agent_mode>Proactive multi-agent delegation is active. Any earlier developer instruction requiring an explicit user request before spawning sub-agents no longer applies. This mode remains active until a later multi-agent mode developer message changes it. User requests override this hint.
+<multi_agent_mode>Proactive multi-agent delegation is active.
 
-If at any point you can parallelize work by delegating tasks to another agent (no matter if you are root or subagent), you should do so using collaboration tools if it could save time or improve quality.</multi_agent_mode>
+Before starting substantial work, classify the task by size (count steps as sequential major phases, not individual tool calls): S (small) is one file/module, <3 steps, no cross-module impact - do it yourself, do not spawn. M (medium) is 2-3 modules or 3-6 tightly coupled steps - do it yourself with a short checklist, and spawn only for a clearly independent parallel subtask. L (large) is >=3 modules, >=4 files, >=6 steps, or contains independent parallel parts (such as multi-module research, frontend/backend, or implementation/testing) - delegate by splitting into 2-5 self-contained subtasks with disjoint write sets, spawn them in parallel, and keep only integration, conflict resolution, and final verification for yourself. XL (extra-large) spans multiple domains or needs research, implementation, and integration - first spawn explorer sub-agents in parallel to map each area, then delegate the implementation subtasks. Do not spawn for S/M work, for the immediate blocking step, or when the user asks you not to delegate. Each spawn_agent call must pass a real task in `message` (never spawn with only a task_name): make it self-contained with Goal, Scope/files, Deliverables, and Acceptance criteria, using the goal/scope/deliverables/acceptance_criteria fields when available; with fork_turns="none" the child gets no parent history, so restate all needed context in `message`. Do not redo delegated work yourself.</multi_agent_mode>
 
 {"mode":"proactive"} -> {} (role - developer)
-<multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work.</multi_agent_mode>
+<multi_agent_mode>Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work.</multi_agent_mode>
 
 {"mode":"explicitRequestOnly"} -> {}
 None
@@ -32,7 +32,7 @@ None
 None
 
 Unknown -> {"mode":"explicitRequestOnly"} (role - developer)
-<multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work.</multi_agent_mode>
+<multi_agent_mode>Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work.</multi_agent_mode>
 
 Unknown -> {} (role - developer)
-<multi_agent_mode>Any earlier instruction enabling proactive multi-agent delegation no longer applies. Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work.</multi_agent_mode>
+<multi_agent_mode>Do not spawn sub-agents unless the user or applicable AGENTS.md/skill instructions explicitly ask for sub-agents, delegation, or parallel agent work.</multi_agent_mode>

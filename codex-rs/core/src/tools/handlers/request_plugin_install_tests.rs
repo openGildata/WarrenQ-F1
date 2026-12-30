@@ -41,6 +41,7 @@ async fn request_plugin_install_rejects_subagent_threads(presentation: ToolSugge
         agent_path: None,
         agent_nickname: None,
         agent_role: None,
+        agent_title: None,
     });
     let turn = Arc::new(turn);
     let arguments = match presentation {

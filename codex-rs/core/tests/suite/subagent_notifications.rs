@@ -14,6 +14,7 @@ use codex_protocol::items::SubAgentActivityItem;
 use codex_protocol::items::TurnItem;
 use codex_protocol::models::PermissionProfile;
 use codex_protocol::openai_models::MultiAgentMessages;
+use codex_protocol::openai_models::MultiAgentModeMessages;
 use codex_protocol::openai_models::MultiAgentRoleMessages;
 use codex_protocol::openai_models::ReasoningEffort;
 use codex_protocol::openai_models::ReasoningEffortPreset;
@@ -631,7 +632,7 @@ async fn subagent_start_replaces_session_start_and_injects_context(
     let expected_agent_type = agent_type.unwrap_or("default");
     let spawn_args = serde_json::to_string(&json!({
         "message": CHILD_PROMPT,
-        "task_name": "child",
+        "task_name": "child", "title": "Child task",
         "agent_type": agent_type,
         "fork_context": fork_context,
     }))?;
@@ -767,7 +768,7 @@ async fn subagent_stop_replaces_stop_and_skips_internal_subagents() -> Result<()
     let server = start_mock_server().await;
     let spawn_args = serde_json::to_string(&json!({
         "message": CHILD_PROMPT,
-        "task_name": "child",
+        "task_name": "child", "title": "Child task",
         "agent_type": "worker",
     }))?;
 
@@ -1234,7 +1235,7 @@ async fn grandchild_full_fork_preserves_context_baseline(
         GrandchildParentContext::Compacted => ("all", true),
     };
     let root_spawn_args = serde_json::to_string(&json!({
-        "task_name": "child",
+        "task_name": "child", "title": "Child task",
         "message": CHILD_TASK,
         "fork_turns": parent_fork_turns,
     }))?;
@@ -1259,7 +1260,7 @@ async fn grandchild_full_fork_preserves_context_baseline(
     )
     .await;
     let child_spawn_args = serde_json::to_string(&json!({
-        "task_name": "grandchild",
+        "task_name": "grandchild", "title": "Grandchild task",
         "message": GRANDCHILD_TASK,
         "fork_turns": "all",
     }))?;
@@ -1493,7 +1494,7 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
         | FullHistoryV2ModelSelection::MultiAgentModeTransitions => (
             json!({
                 "message": CHILD_PROMPT,
-                "task_name": "worker",
+                "task_name": "worker", "title": "Worker task",
             }),
             V2_DEFAULT_MODEL,
             V2_DEFAULT_REASONING_EFFORT,
@@ -1501,7 +1502,7 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
         FullHistoryV2ModelSelection::ExplicitOverride(fork_turns) => (
             json!({
                 "message": CHILD_PROMPT,
-                "task_name": "worker",
+                "task_name": "worker", "title": "Worker task",
                 "fork_turns": fork_turns,
                 "model": V2_REQUESTED_MODEL,
                 "reasoning_effort": V2_REQUESTED_REASONING_EFFORT,
@@ -1608,6 +1609,19 @@ async fn spawned_full_history_v2_child_uses_model_precedence_without_dropping_co
                 root: Some(format!("{model} root role.")),
                 subagent: Some(format!("{model} subagent role.")),
             });
+            if matches!(
+                selection,
+                FullHistoryV2ModelSelection::MultiAgentModeTransitions
+            ) {
+                // Drive the effort-driven transition with catalog text so the
+                // fork-inheritance assertions stay independent of the bundled
+                // default policy (tiered proactive at every effort).
+                multi_agent.mode = Some(MultiAgentModeMessages {
+                    explicit: Some(FULL_HISTORY_EXPLICIT_POLICY.to_string()),
+                    proactive: Some(FULL_HISTORY_PROACTIVE_POLICY.to_string()),
+                    hint_text: None,
+                });
+            }
             if matches!(
                 selection,
                 FullHistoryV2ModelSelection::MultiAgentModeTransitions
@@ -2145,7 +2159,7 @@ async fn spawned_multi_agent_v2_child_inherits_parent_developer_context() -> Res
     let server = start_mock_server().await;
     let spawn_args = serde_json::to_string(&json!({
         "message": CHILD_PROMPT,
-        "task_name": "worker",
+        "task_name": "worker", "title": "Worker task",
     }))?;
     mount_sse_once_match(
         &server,
@@ -2247,7 +2261,7 @@ async fn multi_agent_v2_spawn_sends_agent_message_to_child(
     };
     let mut spawn_args = json!({
         "message": message,
-        "task_name": "worker",
+        "task_name": "worker", "title": "Worker task",
     });
     if let Some(model) = model {
         spawn_args["model"] = json!(model);
@@ -2525,7 +2539,7 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
     let server = start_mock_server().await;
     let spawn_args = serde_json::to_string(&json!({
         "message": "opaque-encrypted-message",
-        "task_name": "worker",
+        "task_name": "worker", "title": "Worker task",
     }))?;
     mount_sse_once_match(
         &server,
@@ -2838,6 +2852,7 @@ async fn plaintext_multi_agent_v2_completion_sends_agent_message(
                 agent_path: codex_protocol::AgentPath::root()
                     .join("worker")
                     .expect("worker path"),
+                agent_title: None,
             }
         );
     } else {
@@ -2884,7 +2899,7 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
 
     let worker_spawn_args = serde_json::to_string(&json!({
         "message": WORKER_INITIAL_TASK,
-        "task_name": "worker",
+        "task_name": "worker", "title": "Worker task",
         "fork_turns": "none",
     }))?;
     mount_sse_once_match(
@@ -2943,7 +2958,7 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
 
     let requester_spawn_args = serde_json::to_string(&json!({
         "message": REQUESTER_TASK,
-        "task_name": "requester",
+        "task_name": "requester", "title": "Requester task",
         "fork_turns": "none",
     }))?;
     mount_sse_once_match(
@@ -3156,6 +3171,7 @@ async fn multi_agent_v2_peer_followup_completion_notifies_initiating_turn(
                 agent_path: codex_protocol::AgentPath::root()
                     .join("worker")
                     .expect("worker path"),
+                agent_title: None,
             },
         )
     );
@@ -3216,7 +3232,7 @@ async fn skills_toggle_skips_instructions_for_parent_and_spawned_child() -> Resu
     let server = start_mock_server().await;
     let spawn_args = serde_json::to_string(&json!({
         "message": CHILD_PROMPT,
-        "task_name": "worker",
+        "task_name": "worker", "title": "Worker task",
     }))?;
     let spawn_turn = mount_sse_once_match(
         &server,
@@ -3356,10 +3372,10 @@ async fn spawn_agent_preserves_configured_defaults_through_unrelated_role() -> R
                         description: Some("Custom role".to_string()),
                         config_file: Some(role_path.to_path_buf()),
                         nickname_candidates: None,
-                agents_md: None,
-                required_skills: None,
-                model: None,
-            },
+                        agents_md: None,
+                        required_skills: None,
+                        model: None,
+                    },
                 );
                 config.agent_default_subagent_model = Some(REQUESTED_MODEL.to_string());
                 config.agent_default_subagent_reasoning_effort = Some(REQUESTED_REASONING_EFFORT);
@@ -3427,10 +3443,10 @@ async fn spawn_agent_rejects_reasoning_effort_unsupported_by_role_model() -> Res
                     description: Some("Custom role".to_string()),
                     config_file: Some(role_path.to_path_buf()),
                     nickname_candidates: None,
-                agents_md: None,
-                required_skills: None,
-                model: None,
-            },
+                    agents_md: None,
+                    required_skills: None,
+                    model: None,
+                },
             );
             config.agent_default_subagent_model = Some("gpt-5.6-sol".to_string());
             config.agent_default_subagent_reasoning_effort = Some(ReasoningEffort::Ultra);

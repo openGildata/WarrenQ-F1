@@ -184,7 +184,7 @@ async fn subagent_usage_draws_from_the_shared_budget() -> Result<()> {
     let server = start_mock_server().await;
     let spawn_args = json!({
         "message": CHILD_PROMPT,
-        "task_name": "budget_worker",
+        "task_name": "budget_worker", "title": "Budget worker",
     })
     .to_string();
     mount_sse_once_match(

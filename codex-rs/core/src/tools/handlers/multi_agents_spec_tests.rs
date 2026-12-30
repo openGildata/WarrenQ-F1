@@ -40,7 +40,33 @@ fn spawn_agent_tool_v2_requires_task_name() {
     assert!(!description.contains("max_concurrent_threads_per_session"));
     assert!(description.contains(SPAWN_AGENT_INHERITED_MODEL_GUIDANCE));
     assert!(properties.contains_key("task_name"));
+    assert!(properties.contains_key("title"));
     assert!(properties.contains_key("message"));
+    for field in ["goal", "scope", "deliverables", "acceptance_criteria"] {
+        assert!(properties.contains_key(field), "missing {field}");
+        assert_eq!(
+            properties.get(field).and_then(|schema| schema.encrypted),
+            Some(true),
+            "{field} should be encrypted like message"
+        );
+    }
+    assert!(
+        description.contains("Completion gate"),
+        "v2 spawn description should state the completion gate: {description:?}"
+    );
+    assert!(
+        description.contains("cannot spawn further sub-agents")
+            && description.contains("same tools as you except `spawn_agent`"),
+        "v2 spawn description should state leaf semantics: {description:?}"
+    );
+    assert!(
+        description.contains("within about 5 minutes") && description.contains("Leaf task gate"),
+        "v2 spawn description should state the lightweight task gate: {description:?}"
+    );
+    assert!(
+        description.contains("Anti-duplicate") && description.contains("list_agents"),
+        "v2 spawn description should state the anti-duplicate rule: {description:?}"
+    );
     assert_eq!(
         properties
             .get("message")
@@ -65,11 +91,58 @@ fn spawn_agent_tool_v2_requires_task_name() {
     assert!(!properties.contains_key("service_tier"));
     assert_eq!(
         parameters.required.as_ref(),
-        Some(&vec!["task_name".to_string(), "message".to_string()])
+        Some(&vec![
+            "task_name".to_string(),
+            "title".to_string(),
+            "message".to_string()
+        ])
     );
     assert_eq!(
         output_schema.expect("spawn_agent output schema").to_value()["required"],
         json!(["task_name", "nickname"])
+    );
+}
+
+#[test]
+fn spawn_agent_description_omits_wait_call_when_wait_agent_disabled() {
+    let enabled = create_spawn_agent_tool_v2(
+        SpawnAgentToolOptions {
+            wait_agent_enabled: true,
+            ..Default::default()
+        },
+        None,
+    );
+    let ToolSpec::Function(ResponsesApiTool {
+        description: enabled_description,
+        ..
+    }) = enabled
+    else {
+        panic!("spawn_agent should be a function tool");
+    };
+    assert!(
+        enabled_description.contains("call `wait_agent` with a long timeout"),
+        "{enabled_description:?}"
+    );
+
+    let disabled = create_spawn_agent_tool_v2(
+        SpawnAgentToolOptions {
+            wait_agent_enabled: false,
+            ..Default::default()
+        },
+        None,
+    );
+    let ToolSpec::Function(ResponsesApiTool {
+        description: disabled_description,
+        ..
+    }) = disabled
+    else {
+        panic!("spawn_agent should be a function tool");
+    };
+    assert!(
+        disabled_description.contains("`wait_agent` is disabled")
+            && disabled_description.contains("Completion gate")
+            && !disabled_description.contains("call `wait_agent` with a long timeout"),
+        "{disabled_description:?}"
     );
 }
 
@@ -161,6 +234,11 @@ fn spawn_agent_tool_v1_keeps_legacy_fork_context_field() {
         Some(SPAWN_AGENT_MODEL_OVERRIDE_DESCRIPTION)
     );
     assert!(!properties.contains_key("service_tier"));
+    assert_eq!(
+        parameters.required.as_ref(),
+        Some(&vec!["message".to_string()]),
+        "v1 spawn_agent schema should mark the task message required"
+    );
 }
 
 #[test_case::test_case(false; "inline_catalog")]
@@ -322,15 +400,15 @@ fn followup_task_tool_requires_message_and_has_no_output_schema() {
 }
 
 #[test]
-fn wait_agent_tool_v2_uses_timeout_only_summary_output() {
+fn wait_agent_tool_v2_only_takes_timeout_and_reports_finished_agents() {
     let ToolSpec::Function(ResponsesApiTool {
         description,
         parameters,
         output_schema,
         ..
     }) = create_wait_agent_tool_v2(WaitAgentTimeoutOptions {
-        default_timeout_ms: 30_000,
-        min_timeout_ms: 10_000,
+        default_timeout_ms: 180_000,
+        min_timeout_ms: 180_000,
         max_timeout_ms: 3_600_000,
     })
     else {
@@ -346,20 +424,49 @@ fn wait_agent_tool_v2_uses_timeout_only_summary_output() {
         .expect("wait_agent should use object params");
     assert!(!properties.contains_key("targets"));
     assert!(properties.contains_key("timeout_ms"));
-    assert!(description.contains(
-        "Does not return the content; returns either a summary of which agents have updates (if any)"
-    ));
+    assert!(
+        description.contains("call `wait_agent` again")
+            && description.contains("still running")
+            && !description.contains("does not name the agent"),
+        "wait description must match the first-finished implementation: {description:?}"
+    );
     assert_eq!(
         properties
             .get("timeout_ms")
             .and_then(|schema| schema.description.as_deref()),
-        Some("Timeout in milliseconds. Defaults to 30000, min 10000, max 3600000.")
+        Some(
+            "Timeout in milliseconds. Defaults to 180000, min 180000, max 3600000. \
+            Returns as soon as any sub-agent finishes or is interrupted; call again while sub-agents are still running."
+        )
     );
     assert_eq!(parameters.required.as_ref(), None);
+    let output_schema = output_schema.expect("wait output schema").to_value();
+    for field in [
+        "message",
+        "timed_out",
+        "finished",
+        "interrupted",
+        "still_running",
+    ] {
+        assert!(
+            output_schema["properties"].get(field).is_some(),
+            "wait output schema should include {field}: {output_schema}"
+        );
+    }
     assert_eq!(
-        output_schema.expect("wait output schema").to_value()["properties"]["message"]["description"],
+        output_schema["required"],
+        json!([
+            "message",
+            "timed_out",
+            "finished",
+            "interrupted",
+            "still_running"
+        ])
+    );
+    assert_eq!(
+        output_schema["properties"]["message"]["description"],
         json!(
-            "Brief wait summary without the agent's final content, including any timeout adjustment."
+            "Human-readable summary naming finished, interrupted, and still-running sub-agents, including any timeout adjustment."
         )
     );
 }

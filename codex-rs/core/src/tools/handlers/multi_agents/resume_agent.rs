@@ -90,6 +90,7 @@ async fn handle_resume_agent(
             child_depth,
             /*agent_role*/ None,
             /*task_name*/ None,
+            /*agent_title*/ None,
         )?;
         local_agent_control
             .resume_agent(config, receiver_thread_id, source)

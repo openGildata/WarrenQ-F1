@@ -119,10 +119,37 @@ async fn handle_spawn_agent(
         ..
     } = invocation;
     let turn = &step_context.turn;
+    // Defense in depth: thread-spawned sub-agents are leaves. The tool plan
+    // already withholds spawn_agent from them; reject here too in case a
+    // stale or deferred tool list still offers it.
+    if next_thread_spawn_depth(&turn.session_source) > 1 {
+        return Err(FunctionCallError::RespondToModel(
+            "spawn_agent rejected: you are a leaf sub-agent and cannot spawn further sub-agents. Complete the task yourself (aim to finish within about 5 minutes); if you are blocked, report the blocker to your parent in your final answer instead of delegating."
+                .to_string(),
+        ));
+    }
     let arguments = function_arguments(payload)?;
-    let args: SpawnAgentArgs = parse_arguments(&arguments)?;
+    let args: SpawnAgentArgs = parse_spawn_agent_args(&arguments)?;
+    let agent_title = args
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            FunctionCallError::RespondToModel(
+                "spawn_agent rejected: missing required `title` (the user-facing subtask name). Retry spawn_agent with `task_name`, a short non-empty `title` such as 获取需求数据, and a mandatory non-empty, self-contained `message`."
+                    .to_string(),
+            )
+        })?;
     let fork_mode = args.fork_mode()?;
-    let message = message_content(args.message)?;
+    let message = compose_structured_task(
+        args.message,
+        args.goal.as_deref(),
+        args.scope.as_deref(),
+        args.deliverables.as_deref(),
+        args.acceptance_criteria.as_deref(),
+    )?;
     let role_name = args
         .agent_type
         .as_deref()
@@ -152,6 +179,7 @@ async fn handle_spawn_agent(
         child_depth,
         prepared.role_name.as_deref(),
         Some(args.task_name.clone()),
+        Some(agent_title.clone()),
     )?;
     let new_agent_path = spawn_source.get_agent_path().ok_or_else(|| {
         FunctionCallError::RespondToModel(
@@ -189,7 +217,7 @@ async fn handle_spawn_agent(
             caller: session.thread_id,
             config,
             input: AgentInput::Message {
-                message: agent_message_from_tool(message, &source),
+                message: agent_message_from_tool(message, &source, turn),
                 mode: MessageDeliveryMode::TriggerTurn,
             },
             source: spawn_source,
@@ -204,6 +232,7 @@ async fn handle_spawn_agent(
                 disabled_plugin_ids: Some(turn.disabled_plugin_ids.clone()),
                 multi_agent_v2_usage_hints,
                 cyber_access_program: turn.cyber_access_program,
+                agent_title: Some(agent_title.clone()),
             },
         })
         .await
@@ -234,6 +263,7 @@ async fn handle_spawn_agent(
             id: call_id,
             agent_thread_id: new_thread_id,
             agent_path: new_agent_path.clone(),
+            agent_title: spawned_agent.metadata.agent_title.clone(),
             kind: SubAgentActivityKind::Started,
         },
     )
@@ -267,13 +297,168 @@ impl CoreToolRuntime for Handler {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SpawnAgentArgs {
-    message: String,
+    message: Option<String>,
     task_name: String,
+    title: Option<String>,
+    goal: Option<String>,
+    scope: Option<String>,
+    deliverables: Option<String>,
+    acceptance_criteria: Option<String>,
     agent_type: Option<String>,
     model: Option<String>,
     reasoning_effort: Option<ReasoningEffort>,
     fork_turns: Option<String>,
     fork_context: Option<bool>,
+}
+
+/// Parse spawn arguments with errors that tell the model how to retry.
+///
+/// The tool schema marks `message` required, but non-strict gateways/models
+/// often omit it; a bare serde "missing field" error reads as opaque and the
+/// model tends to continue without delegating. Name the missing piece and
+/// the exact retry shape instead. `message` itself is mandatory: the four
+/// structured fields may supplement it, but they never replace it.
+const MAX_AGENT_TITLE_CHARS: usize = 80;
+
+fn parse_spawn_agent_args(arguments: &str) -> Result<SpawnAgentArgs, FunctionCallError> {
+    let retry_hint = "Retry spawn_agent with `task_name`, a short non-empty user-facing `title` (for example: 获取需求数据; no `/` or newlines, at most 80 characters), and a mandatory non-empty, self-contained `message` stating goal, scope/files, deliverables, and acceptance criteria. Structured fields (goal, scope, deliverables, acceptance_criteria) may supplement `message`, but cannot replace it.";
+    let value: JsonValue = serde_json::from_str(arguments).map_err(|err| {
+        FunctionCallError::RespondToModel(format!(
+            "spawn_agent rejected: invalid arguments ({err}). {retry_hint}"
+        ))
+    })?;
+    let Some(object) = value.as_object() else {
+        return Err(FunctionCallError::RespondToModel(format!(
+            "spawn_agent rejected: arguments must be a JSON object. {retry_hint}"
+        )));
+    };
+    match object.get("task_name") {
+        Some(task_name)
+            if task_name
+                .as_str()
+                .is_some_and(|text| !text.trim().is_empty()) => {}
+        Some(_) => {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "spawn_agent rejected: `task_name` must be a non-empty string. {retry_hint}"
+            )));
+        }
+        None => {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "spawn_agent rejected: missing required `task_name`. {retry_hint}"
+            )));
+        }
+    }
+    match object.get("message") {
+        Some(message) if message.as_str().is_some_and(|text| !text.trim().is_empty()) => {}
+        Some(_) => {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "spawn_agent rejected: `message` must be a non-empty string; structured fields cannot replace it. {retry_hint}"
+            )));
+        }
+        None => {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "spawn_agent rejected: missing required `message` (the sub-agent task); structured fields cannot replace it. {retry_hint}"
+            )));
+        }
+    }
+    match object.get("title") {
+        Some(title) => {
+            let Some(title) = title
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+            else {
+                return Err(FunctionCallError::RespondToModel(format!(
+                    "spawn_agent rejected: `title` must be a non-empty string. {retry_hint}"
+                )));
+            };
+            if title.contains('/') || title.contains('\n') || title.contains('\r') {
+                return Err(FunctionCallError::RespondToModel(format!(
+                    "spawn_agent rejected: `title` must be one short phrase without `/` or newlines. {retry_hint}"
+                )));
+            }
+            if title.chars().count() > MAX_AGENT_TITLE_CHARS {
+                return Err(FunctionCallError::RespondToModel(format!(
+                    "spawn_agent rejected: `title` must be at most {MAX_AGENT_TITLE_CHARS} characters. {retry_hint}"
+                )));
+            }
+        }
+        None => {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "spawn_agent rejected: missing required `title` (the user-facing subtask name). {retry_hint}"
+            )));
+        }
+    }
+    serde_json::from_value(value).map_err(|err| {
+        FunctionCallError::RespondToModel(format!("spawn_agent rejected: {err}. {retry_hint}"))
+    })
+}
+
+/// Validate the structured task fields and compose the task text for the child.
+///
+/// If any structured field is present, all four must be present and non-empty;
+/// they are prepended to the mandatory `message` as labeled sections.
+/// Without structured fields the caller's `message` is used as-is after the
+/// shared non-empty check.
+fn compose_structured_task(
+    message: Option<String>,
+    goal: Option<&str>,
+    scope: Option<&str>,
+    deliverables: Option<&str>,
+    acceptance_criteria: Option<&str>,
+) -> Result<String, FunctionCallError> {
+    let fields = [
+        ("goal", "Goal", goal),
+        ("scope", "Scope", scope),
+        ("deliverables", "Deliverables", deliverables),
+        (
+            "acceptance_criteria",
+            "Acceptance criteria",
+            acceptance_criteria,
+        ),
+    ];
+    let any_present = fields.iter().any(|(_, _, value)| value.is_some());
+    if any_present {
+        let mut missing = Vec::new();
+        let mut sections = Vec::new();
+        for (field, label, value) in fields {
+            match value {
+                Some(text) if !text.trim().is_empty() => {
+                    sections.push(format!("{label}: {}", text.trim()));
+                }
+                Some(_) => {
+                    return Err(FunctionCallError::RespondToModel(format!(
+                        "spawn_agent rejected: structured field `{field}` must not be empty when provided. Retry with a non-empty value or omit all structured fields and use `message`."
+                    )));
+                }
+                None => missing.push(field),
+            }
+        }
+        if !missing.is_empty() {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "spawn_agent rejected: structured task fields must be supplied together; missing: {}. Retry with goal, scope, deliverables, and acceptance_criteria all filled, or omit them and use a self-contained `message`.",
+                missing.join(", ")
+            )));
+        }
+        let header = sections.join("\n");
+        let message = match message {
+            Some(message) if !message.trim().is_empty() => message_content(message)?,
+            _ => {
+                return Err(FunctionCallError::RespondToModel(
+                    "spawn_agent rejected: missing required `message` (the sub-agent task); structured fields cannot replace it. Retry spawn_agent with `task_name` and a mandatory non-empty, self-contained `message` stating goal, scope/files, deliverables, and acceptance criteria."
+                        .to_string(),
+                ));
+            }
+        };
+        return Ok(format!("{header}\n\n{message}"));
+    }
+    match message {
+        Some(message) => message_content(message),
+        None => Err(FunctionCallError::RespondToModel(
+            "spawn_agent rejected: missing required `message` (the sub-agent task). Retry spawn_agent with `task_name` and a mandatory non-empty, self-contained `message` stating goal, scope/files, deliverables, and acceptance criteria."
+                .to_string(),
+        )),
+    }
 }
 
 impl SpawnAgentArgs {
@@ -332,5 +517,170 @@ impl ToolOutput for SpawnAgentResult {
 
     fn code_mode_result(&self, _payload: &ToolPayload) -> JsonValue {
         tool_output_code_mode_result(self, "spawn_agent")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn respond_to_model_text(err: FunctionCallError) -> String {
+        match err {
+            FunctionCallError::RespondToModel(text) => text,
+            other => panic!("expected respond-to-model error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_spawn_args_missing_message_gives_retryable_error() {
+        let err = parse_spawn_agent_args(r#"{"task_name":"worker"}"#)
+            .expect_err("missing message should be rejected");
+        let text = respond_to_model_text(err);
+        assert!(text.contains("missing required `message`"), "{text}");
+        assert!(text.contains("Retry spawn_agent"), "{text}");
+    }
+
+    #[test]
+    fn parse_spawn_args_missing_task_name_gives_retryable_error() {
+        let err = parse_spawn_agent_args(r#"{"message":"do the work"}"#)
+            .expect_err("missing task_name should be rejected");
+        let text = respond_to_model_text(err);
+        assert!(text.contains("missing required `task_name`"), "{text}");
+    }
+
+    #[test]
+    fn parse_spawn_args_rejects_structured_only_task() {
+        let err = parse_spawn_agent_args(
+            r#"{"task_name":"worker","goal":"g","scope":"s","deliverables":"d","acceptance_criteria":"a"}"#,
+        )
+        .expect_err("structured fields must not replace the mandatory message");
+        let text = respond_to_model_text(err);
+        assert!(text.contains("missing required `message`"), "{text}");
+        assert!(text.contains("cannot replace it"), "{text}");
+    }
+
+    #[test]
+    fn parse_spawn_args_rejects_blank_message_with_structured_fields() {
+        let err = parse_spawn_agent_args(
+            r#"{"task_name":"worker","message":"  ","goal":"g","scope":"s","deliverables":"d","acceptance_criteria":"a"}"#,
+        )
+        .expect_err("blank message should be rejected even with structured fields");
+        let text = respond_to_model_text(err);
+        assert!(
+            text.contains("`message` must be a non-empty string"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn parse_spawn_args_accepts_message_with_structured_fields() {
+        let args = parse_spawn_agent_args(
+            r#"{"task_name":"worker","title":"获取需求数据","message":"do the work","goal":"g","scope":"s","deliverables":"d","acceptance_criteria":"a"}"#,
+        )
+        .expect("message plus structured fields should parse");
+        assert_eq!(args.message.as_deref(), Some("do the work"));
+        assert_eq!(args.title.as_deref(), Some("获取需求数据"));
+        assert_eq!(args.goal.as_deref(), Some("g"));
+    }
+
+    #[test]
+    fn parse_spawn_args_missing_title_gives_retryable_error() {
+        let err = parse_spawn_agent_args(r#"{"task_name":"worker","message":"do the work"}"#)
+            .expect_err("missing title should be rejected");
+        let text = respond_to_model_text(err);
+        assert!(text.contains("missing required `title`"), "{text}");
+        assert!(text.contains("Retry spawn_agent"), "{text}");
+    }
+
+    #[test]
+    fn parse_spawn_args_rejects_blank_title() {
+        let err = parse_spawn_agent_args(
+            r#"{"task_name":"worker","title":"  ","message":"do the work"}"#,
+        )
+        .expect_err("blank title should be rejected");
+        let text = respond_to_model_text(err);
+        assert!(
+            text.contains("`title` must be a non-empty string"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn parse_spawn_args_rejects_title_with_slash_or_newline() {
+        for title in [r#""title":"a/b""#, r#""title":"a\nb""#] {
+            let payload = format!(r#"{{"task_name":"worker",{title},"message":"do the work"}}"#);
+            let err = parse_spawn_agent_args(&payload)
+                .expect_err("title with slash or newline should be rejected");
+            let text = respond_to_model_text(err);
+            assert!(
+                text.contains("without `/` or newlines"),
+                "{text} for {payload}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_spawn_args_rejects_overlong_title() {
+        let long_title = "数".repeat(MAX_AGENT_TITLE_CHARS + 1);
+        let payload =
+            format!(r#"{{"task_name":"worker","title":"{long_title}","message":"do the work"}}"#);
+        let err = parse_spawn_agent_args(&payload).expect_err("overlong title should be rejected");
+        let text = respond_to_model_text(err);
+        assert!(text.contains("at most 80 characters"), "{text}");
+    }
+
+    #[test]
+    fn compose_structured_task_requires_all_four_fields() {
+        let err = compose_structured_task(
+            Some("extra context".to_string()),
+            Some("g"),
+            None,
+            Some("d"),
+            None,
+        )
+        .expect_err("partial structured fields should be rejected");
+        let text = respond_to_model_text(err);
+        assert!(text.contains("scope"), "{text}");
+        assert!(text.contains("acceptance_criteria"), "{text}");
+    }
+
+    #[test]
+    fn compose_structured_task_requires_message() {
+        let err = compose_structured_task(None, Some("g"), Some("s"), Some("d"), Some("a"))
+            .expect_err("structured fields alone should not compose a task");
+        let text = respond_to_model_text(err);
+        assert!(text.contains("missing required `message`"), "{text}");
+    }
+
+    #[test]
+    fn compose_structured_task_prepends_labeled_sections() {
+        let composed = compose_structured_task(
+            Some("extra context".to_string()),
+            Some("g"),
+            Some("s"),
+            Some("d"),
+            Some("a"),
+        )
+        .expect("full structured fields should compose");
+        assert_eq!(
+            composed,
+            "Goal: g\nScope: s\nDeliverables: d\nAcceptance criteria: a\n\nextra context"
+        );
+    }
+
+    #[test]
+    fn compose_structured_task_rejects_blank_field() {
+        let err = compose_structured_task(None, Some("g"), Some("  "), Some("d"), Some("a"))
+            .expect_err("blank structured field should be rejected");
+        let text = respond_to_model_text(err);
+        assert!(text.contains("`scope` must not be empty"), "{text}");
+    }
+
+    #[test]
+    fn compose_plain_message_passes_through() {
+        let composed =
+            compose_structured_task(Some("do the work".to_string()), None, None, None, None)
+                .expect("plain message should pass through");
+        assert_eq!(composed, "do the work");
     }
 }

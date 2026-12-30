@@ -428,6 +428,7 @@ fn exec_command_tool_output_renders_sandbox_shell_notice_first() {
         output_omitted_bytes: None,
         hook_command: None,
         notice: Some(notice.to_string()),
+        spilled_output: None,
     };
     let text = output.log_output();
     assert!(
@@ -457,6 +458,7 @@ fn exec_command_tool_output_formats_truncated_response() {
         output_omitted_bytes: None,
         hook_command: None,
         notice: None,
+        spilled_output: None,
     };
     assert_eq!(
         output.log_output(),
@@ -515,6 +517,7 @@ fn exec_command_tool_output_reserves_metadata_budget_and_preserves_policy_units(
             output_omitted_bytes: None,
             hook_command: None,
             notice: None,
+            spilled_output: None,
         }
         .to_response_item("call-42", &payload);
 
@@ -560,6 +563,7 @@ fn exec_command_tool_output_preserves_omission_metadata_when_truncated() {
         output_omitted_bytes: NonZeroUsize::new(/*n*/ 123_456),
         hook_command: None,
         notice: None,
+        spilled_output: None,
     };
     let expected_header = "Chunk ID: abc123\nWall time: 1.2500 seconds\nProcess exited with code 0\nOriginal token count: 42000\nOutput:\n";
     assert_eq!(
@@ -588,4 +592,152 @@ fn exec_command_tool_output_preserves_omission_metadata_when_truncated() {
     assert!(text.contains("Original token count: 42000"));
     assert!(text.contains("Warning: truncated output (original token count: 42000)"));
     assert_eq!(text.matches(&marker).count(), 1);
+}
+
+#[test]
+fn exec_command_tool_output_renders_spill_trailer() {
+    let payload = ToolPayload::Function {
+        arguments: "{}".to_string(),
+    };
+    let marker = format_output_omission_marker(/*omitted_bytes*/ 999);
+    let spilled = SpilledOutputRef {
+        output_id: "out-exec1234".to_string(),
+        kind: "exec".to_string(),
+        tool: Some("exec_command".to_string()),
+        call_id: Some("call-spill".to_string()),
+        bytes: 999,
+        lines: 42,
+    };
+    let output = ExecCommandToolOutput {
+        event_call_id: "call-spill".to_string(),
+        chunk_id: "abc123".to_string(),
+        wall_time: std::time::Duration::from_millis(/*millis*/ 1250),
+        raw_output: format!("HEAD\n{marker}\nTAIL").into_bytes(),
+        truncation_policy: TruncationPolicy::Tokens(10_000),
+        max_output_tokens: Some(4),
+        process_id: None,
+        exit_code: Some(0),
+        original_token_count: Some(42_000),
+        output_omitted_bytes: NonZeroUsize::new(/*n*/ 999),
+        spilled_output: Some(spilled),
+        hook_command: None,
+        notice: None,
+    };
+
+    let info = output
+        .spilled_output()
+        .expect("exec output should expose its spill pointer");
+    assert_eq!(info.output_id, "out-exec1234");
+    assert_eq!(info.kind, "exec");
+    assert_eq!(info.bytes, 999);
+
+    let response = output.to_response_item("call-spill", &payload);
+    let ResponseInputItem::FunctionCallOutput { output, .. } = response else {
+        panic!("expected FunctionCallOutput");
+    };
+    let text = output
+        .body
+        .to_text()
+        .expect("exec output should serialize as text");
+    assert!(
+        text.contains("outputId=out-exec1234"),
+        "expected spill trailer, got {text}"
+    );
+    assert!(text.contains("view_tool_output"), "got {text}");
+    assert!(text.contains("kind=exec"), "got {text}");
+}
+
+#[test]
+fn exec_command_tool_output_appends_spill_trailer_when_preview_fits() {
+    let payload = ToolPayload::Function {
+        arguments: "{}".to_string(),
+    };
+    let marker = format_output_omission_marker(/*omitted_bytes*/ 7);
+    let output = ExecCommandToolOutput {
+        event_call_id: "call-spill-fit".to_string(),
+        chunk_id: "abc123".to_string(),
+        wall_time: std::time::Duration::from_millis(/*millis*/ 5),
+        raw_output: format!("HEAD\n{marker}\nTAIL").into_bytes(),
+        truncation_policy: TruncationPolicy::Bytes(100_000),
+        max_output_tokens: None,
+        process_id: None,
+        exit_code: Some(0),
+        original_token_count: Some(100),
+        output_omitted_bytes: NonZeroUsize::new(/*n*/ 7),
+        spilled_output: Some(SpilledOutputRef {
+            output_id: "out-execfit1".to_string(),
+            kind: "exec".to_string(),
+            tool: Some("exec_command".to_string()),
+            call_id: Some("call-spill-fit".to_string()),
+            bytes: 7,
+            lines: 1,
+        }),
+        hook_command: None,
+        notice: None,
+    };
+
+    let response = output.to_response_item("call-spill-fit", &payload);
+    let ResponseInputItem::FunctionCallOutput { output, .. } = response else {
+        panic!("expected FunctionCallOutput");
+    };
+    let text = output
+        .body
+        .to_text()
+        .expect("exec output should serialize as text");
+    assert!(
+        text.contains("outputId=out-execfit1"),
+        "expected spill trailer, got {text}"
+    );
+}
+
+#[test]
+fn exec_command_tool_output_spill_text_keeps_full_output_under_small_token_cap() {
+    // Regression: a small model-chosen `max_output_tokens` truncates the
+    // preview in-tool, so the envelope never exceeded the history budget and
+    // nothing was spilled. `spill_text` must expose the full collected stdout.
+    let payload = ToolPayload::Function {
+        arguments: "{}".to_string(),
+    };
+    let raw_text: String = (1..=2000)
+        .map(|number| format!("line-{number}\n"))
+        .collect();
+    let output = ExecCommandToolOutput {
+        event_call_id: "call-spill-gap".to_string(),
+        chunk_id: "abc123".to_string(),
+        wall_time: std::time::Duration::from_millis(/*millis*/ 5),
+        raw_output: raw_text.clone().into_bytes(),
+        truncation_policy: TruncationPolicy::Bytes(12_000),
+        max_output_tokens: Some(4),
+        process_id: None,
+        exit_code: Some(0),
+        original_token_count: Some(42_000),
+        output_omitted_bytes: None,
+        spilled_output: None,
+        hook_command: None,
+        notice: None,
+    };
+
+    let spilled_source = output
+        .spill_text()
+        .expect("exec output should expose its full stdout as spill source");
+    assert_eq!(spilled_source, raw_text);
+    assert!(spilled_source.contains("line-2000\n"));
+
+    // The model-facing preview stays capped by max_output_tokens.
+    let response = output.to_response_item("call-spill-gap", &payload);
+    let ResponseInputItem::FunctionCallOutput { output, .. } = response else {
+        panic!("expected FunctionCallOutput");
+    };
+    let preview = output
+        .body
+        .to_text()
+        .expect("exec output should serialize as text");
+    assert!(
+        !preview.contains("line-2000"),
+        "preview must stay capped, got tail"
+    );
+    assert!(
+        preview.len() < raw_text.len(),
+        "preview should be truncated"
+    );
 }

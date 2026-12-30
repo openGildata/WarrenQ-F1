@@ -213,7 +213,9 @@ async fn exec_command_with_tty(
         exit_code,
         original_token_count: Some(original_token_count),
         output_omitted_bytes,
+        spilled_output: None,
         hook_command: Some(cmd.to_string()),
+        notice: None,
     })
 }
 
@@ -303,6 +305,7 @@ async fn blocking_terminate_unified_process(
                 sandbox_type: Some(codex_sandboxing::SandboxType::None),
             },
             OutputDrainPolicy::WaitForOutputClosure,
+            None,
         )
         .await?,
     ))

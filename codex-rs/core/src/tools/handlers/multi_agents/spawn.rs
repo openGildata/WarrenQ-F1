@@ -62,6 +62,7 @@ async fn handle_spawn_agent(
     } = invocation;
     let turn = &step_context.turn;
     let arguments = function_arguments(payload)?;
+    validate_required_spawn_message(&arguments)?;
     let args: SpawnAgentArgs = parse_arguments(&arguments)?;
     let role_name = args
         .agent_type
@@ -123,6 +124,7 @@ async fn handle_spawn_agent(
                 child_depth,
                 prepared.role_name.as_deref(),
                 /*task_name*/ None,
+                /*agent_title*/ None,
             )?,
             options: SpawnAgentOptions {
                 fork_parent_spawn_call_id: fork_mode.as_ref().map(|_| call_id.clone()),
@@ -135,6 +137,7 @@ async fn handle_spawn_agent(
                 disabled_plugin_ids: Some(turn.disabled_plugin_ids.clone()),
                 multi_agent_v2_usage_hints: None,
                 cyber_access_program: turn.cyber_access_program,
+                agent_title: None,
             },
         })
         .await
@@ -213,6 +216,31 @@ async fn handle_spawn_agent(
 impl CoreToolRuntime for Handler {
     fn matches_kind(&self, payload: &ToolPayload) -> bool {
         matches!(payload, ToolPayload::Function { .. })
+    }
+}
+
+/// `message` is the sub-agent task itself, so it is mandatory for spawn even
+/// though the tool schema is non-strict and `items` remains available to
+/// `send_input`. Reject before parsing/spawning anything when it is absent,
+/// not a string, or blank; `items` cannot replace it.
+fn validate_required_spawn_message(arguments: &str) -> Result<(), FunctionCallError> {
+    let retry_hint = "Retry spawn_agent with a non-empty, self-contained `message` stating goal, scope/files, deliverables, and acceptance criteria; `items` cannot replace `message`.";
+    let value: serde_json::Value = serde_json::from_str(arguments).map_err(|err| {
+        FunctionCallError::RespondToModel(format!(
+            "spawn_agent rejected: invalid arguments ({err}). {retry_hint}"
+        ))
+    })?;
+    match value.get("message") {
+        Some(message) if message.as_str().is_some_and(|text| !text.trim().is_empty()) => Ok(()),
+        Some(message) if message.as_str().is_some_and(|text| text.trim().is_empty()) => {
+            Err(FunctionCallError::RespondToModel(
+                "Empty message can't be sent to an agent. Retry with a non-empty, self-contained message stating goal, scope/files, deliverables, and acceptance criteria."
+                    .to_string(),
+            ))
+        }
+        _ => Err(FunctionCallError::RespondToModel(format!(
+            "spawn_agent rejected: missing required `message` (the sub-agent task); `items` cannot replace it. {retry_hint}"
+        ))),
     }
 }
 

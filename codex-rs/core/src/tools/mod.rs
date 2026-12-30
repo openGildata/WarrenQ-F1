@@ -14,6 +14,7 @@ pub(crate) mod metadata_metrics;
 mod multi_agent_tool;
 pub(crate) mod network_approval;
 pub(crate) mod orchestrator;
+pub(crate) mod output_spill;
 pub(crate) mod parallel;
 pub(crate) mod registry;
 pub(crate) mod router;

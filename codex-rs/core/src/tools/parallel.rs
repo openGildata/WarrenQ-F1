@@ -94,6 +94,7 @@ impl ToolCallRuntime {
         // 产物卡片靠 turn item 事件上报；工具输出本身（`function_call_output`）不带工具名，
         // 只有调度现场知道本次调用是哪个工具，先把句柄与工具身份留下来。
         let output_session = Arc::clone(&self.session);
+        let spill_step_context = Arc::clone(&self.step_context);
         let output_turn = Arc::clone(&self.step_context.turn);
         let output_tool_name = call.tool_name.clone();
         let future = self.handle_tool_call_with_source(
@@ -114,7 +115,17 @@ impl ToolCallRuntime {
                     {
                         call.set_tool_result_metadata(ToolResultMetadata::new(metadata));
                     }
-                    result.into_response()
+                    let spill_candidate = result.result.spill_text();
+                    let mut response = result.into_response();
+                    crate::tools::output_spill::maybe_spill_tool_output(
+                        &output_session,
+                        &spill_step_context,
+                        &output_tool_name,
+                        spill_candidate,
+                        &mut response,
+                    )
+                    .await;
+                    response
                 }
                 // 任何工具失败都必须回到模型：Fatal 也落成可见的 tool output，
                 // 否则整轮 turn 会被上层 drain 当致命错误终止（debug 下甚至 panic）。
@@ -435,7 +446,9 @@ async fn emit_report_artifacts_turn_item(
         namespace: tool_name.namespace.clone(),
         output: output.body.clone(),
     });
-    session.emit_turn_item_started(turn_context, &turn_item).await;
+    session
+        .emit_turn_item_started(turn_context, &turn_item)
+        .await;
     session
         .emit_turn_item_completed(turn_context, turn_item)
         .await;
@@ -1008,9 +1021,7 @@ mod tests {
         let expected_response = ResponseInputItem::FunctionCallOutput {
             call_id: "call-fatal".to_string(),
             output: FunctionCallOutputPayload {
-                body: FunctionCallOutputBody::Text(
-                    "Fatal error: boom: upstream 401".to_string(),
-                ),
+                body: FunctionCallOutputBody::Text("Fatal error: boom: upstream 401".to_string()),
                 success: Some(false),
             },
         };

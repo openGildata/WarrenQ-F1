@@ -296,7 +296,9 @@ impl ExecCommandHandler {
                 )
             })
             .map_err(FunctionCallError::RespondToModel)?;
-        let resolved_command_notice = resolved_command.notice.clone();
+        // 沙箱回退提示同 turn 去重：同一轮内只透给模型一次（样本中 45 条 exec 输出条条重复整段提示）。
+        let resolved_command_notice =
+            dedup_shell_notice_for_turn(&step_context.turn.sub_id, resolved_command.notice.clone());
         let command = resolved_command.command;
         let ExecCommandArgs {
             mut tty,
@@ -399,6 +401,7 @@ impl ExecCommandHandler {
                 exit_code: None,
                 original_token_count: None,
                 output_omitted_bytes: None,
+                spilled_output: None,
                 hook_command: None,
                 notice: resolved_command_notice.clone(),
             }));
@@ -471,6 +474,7 @@ impl ExecCommandHandler {
                     exit_code: Some(output.exit_code),
                     original_token_count: Some(original_token_count),
                     output_omitted_bytes,
+                    spilled_output: None,
                     hook_command: Some(hook_command),
                     notice: resolved_command_notice,
                 }))
@@ -565,10 +569,59 @@ impl CoreToolRuntime for ExecCommandHandler {
     }
 }
 
+/// 最近一次已透传的沙箱 shell 提示（turn_key, notice）。同一 turn 内相同提示只透一次；
+/// 换 turn 或提示内容变化重新透传。进程级单槽位足够：exec 调用基本串行，并发下最坏多透一次。
+static LAST_SHELL_NOTICE: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+fn dedup_shell_notice_for_turn(turn_key: &str, notice: Option<String>) -> Option<String> {
+    let notice = notice?;
+    let mut guard = match LAST_SHELL_NOTICE.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    dedup_notice_with(&mut guard, turn_key, Some(notice))
+}
+
+fn dedup_notice_with(
+    state: &mut Option<(String, String)>,
+    turn_key: &str,
+    notice: Option<String>,
+) -> Option<String> {
+    let notice = notice?;
+    if let Some((seen_turn, seen_notice)) = state.as_ref()
+        && seen_turn == turn_key
+        && seen_notice == &notice
+    {
+        return None;
+    }
+    *state = Some((turn_key.to_string(), notice.clone()));
+    Some(notice)
+}
+
 fn emit_unified_exec_tty_metric(session_telemetry: &SessionTelemetry, tty: bool) {
     session_telemetry.counter(
         TOOL_CALL_UNIFIED_EXEC_METRIC,
         /*inc*/ 1,
         &[("tty", if tty { "true" } else { "false" })],
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dedup_notice_with;
+
+    #[test]
+    fn shell_notice_is_emitted_once_per_turn() {
+        let mut state: Option<(String, String)> = None;
+        let notice = || Some("沙箱已把 shell 替换为 powershell.exe".to_string());
+        assert!(dedup_notice_with(&mut state, "turn-1", notice()).is_some());
+        // 同 turn 同提示：去重。
+        assert!(dedup_notice_with(&mut state, "turn-1", notice()).is_none());
+        assert!(dedup_notice_with(&mut state, "turn-1", notice()).is_none());
+        // 换 turn：重新透传一次。
+        assert!(dedup_notice_with(&mut state, "turn-2", notice()).is_some());
+        assert!(dedup_notice_with(&mut state, "turn-2", notice()).is_none());
+        // 无提示不影响状态。
+        assert!(dedup_notice_with(&mut state, "turn-2", None).is_none());
+    }
 }

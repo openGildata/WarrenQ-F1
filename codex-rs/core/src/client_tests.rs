@@ -731,6 +731,193 @@ async fn responses_request_includes_internal_metadata_for_provider_grant_or_firs
 }
 
 #[test]
+fn build_responses_request_sets_gildata_max_output_tokens() -> anyhow::Result<()> {
+    let mut client = test_model_client(SessionSource::Cli);
+    Arc::get_mut(&mut client.state)
+        .expect("test client should have unique session state")
+        .provider = create_model_provider(
+        codex_model_provider_info::create_gildata_provider(/*base_url*/ None),
+        /*auth_manager*/ None,
+    );
+    let prompt = Prompt {
+        input: Vec::new(),
+        ..Default::default()
+    };
+    let responses_metadata = test_responses_metadata_for_client(
+        &client,
+        /*turn_id*/ None,
+        format!("{}:0", client.state.thread_id),
+        /*parent_thread_id*/ None,
+        TestCodexResponsesRequestKind::Turn,
+    );
+    for (slug, expected) in [
+        ("DeepSeek-V4.1-Flash", Some(393_216)),
+        ("qwen3.8-flash", Some(131_072)),
+        ("unknown-model", None),
+    ] {
+        let mut model = test_model_info();
+        model.slug = slug.to_string();
+        let request = client.build_responses_request(
+            &prompt,
+            &model,
+            /*effort*/ None,
+            codex_protocol::config_types::ReasoningSummary::None,
+            /*service_tier*/ None,
+            &responses_metadata,
+            /*include_internal*/ false,
+        )?;
+        assert_eq!(request.max_output_tokens, expected, "slug={slug}");
+        let value = serde_json::to_value(&request)?;
+        assert_eq!(
+            value.get("max_output_tokens").and_then(|v| v.as_u64()),
+            expected,
+            "serialized slug={slug}"
+        );
+    }
+
+    // 非 Gildata provider 即使 slug 命中也不下发该参数。
+    Arc::get_mut(&mut client.state)
+        .expect("test client should have unique session state")
+        .provider = create_model_provider(
+        ModelProviderInfo::create_openai_provider(Some("https://api.openai.com/v1".to_string())),
+        /*auth_manager*/ None,
+    );
+    let mut model = test_model_info();
+    model.slug = "DeepSeek-V4.1-Flash".to_string();
+    let request = client.build_responses_request(
+        &prompt,
+        &model,
+        /*effort*/ None,
+        codex_protocol::config_types::ReasoningSummary::None,
+        /*service_tier*/ None,
+        &responses_metadata,
+        /*include_internal*/ false,
+    )?;
+    assert_eq!(request.max_output_tokens, None);
+    assert!(
+        serde_json::to_value(&request)?
+            .get("max_output_tokens")
+            .is_none()
+    );
+    Ok(())
+}
+
+#[test]
+fn non_openai_request_retargets_agent_message_as_user_message() -> anyhow::Result<()> {
+    let mut client = test_model_client(SessionSource::Cli);
+    let header = "Message Type: NEW_TASK\nTask name: /root/worker\nSender: /root\nPayload:\n";
+    let agent_message = |content: Vec<codex_protocol::models::AgentMessageInputContent>| {
+        ResponseItem::AgentMessage {
+            id: None,
+            author: "/root".to_string(),
+            recipient: "/root/worker".to_string(),
+            content,
+            internal_chat_message_metadata_passthrough: None,
+        }
+    };
+    let prompt = Prompt {
+        input: vec![agent_message(vec![
+            codex_protocol::models::AgentMessageInputContent::InputText {
+                text: header.to_string(),
+            },
+            codex_protocol::models::AgentMessageInputContent::EncryptedContent {
+                encrypted_content: "collect the demand data".to_string(),
+            },
+        ])],
+        ..Default::default()
+    };
+    let responses_metadata = test_responses_metadata_for_client(
+        &client,
+        /*turn_id*/ None,
+        format!("{}:0", client.state.thread_id),
+        /*parent_thread_id*/ None,
+        TestCodexResponsesRequestKind::Turn,
+    );
+    let sent_agent_message = |request: &codex_api::ResponsesApiRequest| {
+        request
+            .input
+            .iter()
+            .find(|item| matches!(item, ResponseItem::AgentMessage { .. }))
+            .cloned()
+            .expect("agent message should reach the request")
+    };
+
+    // `gpt-oss` is a third-party gateway: it drops the whole `agent_message`
+    // item type, so the task body has to arrive as ordinary user text with the
+    // encrypted part folded in.
+    let request = client.build_responses_request(
+        &prompt,
+        &test_model_info(),
+        /*effort*/ None,
+        codex_protocol::config_types::ReasoningSummary::None,
+        /*service_tier*/ None,
+        &responses_metadata,
+        /*include_internal*/ false,
+    )?;
+    assert!(
+        !request
+            .input
+            .iter()
+            .any(|item| matches!(item, ResponseItem::AgentMessage { .. })),
+        "a third-party gateway must not be sent the `agent_message` item type"
+    );
+    let delivered = request
+        .input
+        .iter()
+        .find(|item| match item {
+            ResponseItem::Message { content, .. } => content.iter().any(|part| {
+                matches!(part, ContentItem::InputText { text } if text.contains("collect the demand data"))
+            }),
+            _ => false,
+        })
+        .cloned()
+        .expect("the task body should reach the request as a message");
+    assert_eq!(
+        delivered,
+        ResponseItem::Message {
+            encrypted_content: None,
+            status: None,
+            id: None,
+            role: "user".to_string(),
+            content: vec![ContentItem::InputText {
+                text: format!("{header}collect the demand data"),
+            }],
+            phase: None,
+            internal_chat_message_metadata_passthrough: None,
+        }
+    );
+
+    // OpenAI keeps the `agent_message` item and its encrypted part untouched.
+    Arc::get_mut(&mut client.state)
+        .expect("test client should have unique session state")
+        .provider = create_model_provider(
+        ModelProviderInfo::create_openai_provider(Some("https://api.openai.com/v1".to_string())),
+        /*auth_manager*/ None,
+    );
+    let request = client.build_responses_request(
+        &prompt,
+        &test_model_info(),
+        /*effort*/ None,
+        codex_protocol::config_types::ReasoningSummary::None,
+        /*service_tier*/ None,
+        &responses_metadata,
+        /*include_internal*/ false,
+    )?;
+    assert_eq!(
+        sent_agent_message(&request),
+        agent_message(vec![
+            codex_protocol::models::AgentMessageInputContent::InputText {
+                text: header.to_string(),
+            },
+            codex_protocol::models::AgentMessageInputContent::EncryptedContent {
+                encrypted_content: "collect the demand data".to_string(),
+            },
+        ])
+    );
+    Ok(())
+}
+
+#[test]
 fn responses_request_preserves_result_metadata_above_previous_aggregate_budget()
 -> anyhow::Result<()> {
     let result_metadata = [
@@ -1233,6 +1420,7 @@ fn spawned_session_source() -> SessionSource {
         agent_path: None,
         agent_nickname: None,
         agent_role: None,
+        agent_title: None,
     })
 }
 
@@ -1543,6 +1731,7 @@ fn build_ws_client_metadata_includes_window_lineage_and_turn_metadata() {
         agent_path: None,
         agent_nickname: None,
         agent_role: None,
+        agent_title: None,
     }));
 
     let thread_id = client.state.thread_id.to_string();

@@ -266,6 +266,7 @@ async fn host_threads_preserve_lineage_settings_and_resume_routing() -> anyhow::
                 agent_path: Some(AgentPath::root().join("worker").expect("valid child path")),
                 agent_nickname: None,
                 agent_role: None,
+                agent_title: None,
             })),
             ..StartThreadOptions::new(child_config.clone())
         })
@@ -496,7 +497,7 @@ async fn collaboration_tools_dispatch_to_the_host_controller() -> anyhow::Result
         (
             "spawn",
             "spawn_agent",
-            serde_json::json!({"task_name": "worker", "message": "hello", "fork_turns": "none"}),
+            serde_json::json!({"task_name": "worker", "title": "Worker task", "message": "hello", "fork_turns": "none"}),
         ),
         (
             "send",
@@ -595,7 +596,7 @@ async fn host_mailbox_notifies_waiting_agent_and_delivers_once() -> anyhow::Resu
         .expect("wait_agent output");
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&wait_output)?,
-        serde_json::json!({"message": "Wait completed.", "timed_out": false})
+        serde_json::json!({"message": "Wait completed.\n\nRequested timeout of 10000ms was clamped to the minimum of 180000ms.", "timed_out": false, "finished": [], "interrupted": [], "still_running": []})
     );
     assert_eq!(
         request

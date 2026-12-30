@@ -59,7 +59,7 @@ async fn idle_eviction_preserves_worker_context_for_followup() -> Result<()> {
         (
             "spawn_agent",
             json!({
-                "task_name": "worker", "fork_turns": "none",
+                "task_name": "worker", "title": "Worker task", "fork_turns": "none",
                 "message": "Check who owns the API migration."
             }),
             "Mira owns the API migration.",

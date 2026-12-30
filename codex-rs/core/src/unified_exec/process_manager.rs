@@ -75,6 +75,7 @@ use codex_core_plugins::PLUGIN_METRICS_OUTPUT_ENV_VAR;
 use codex_core_plugins::PluginCommandAttribution;
 use codex_core_plugins::PluginMetricsSidecar;
 use codex_core_plugins::strip_output_env;
+use codex_history::SpilledOutputRef;
 use codex_network_proxy::NetworkPolicyDecider;
 use codex_network_proxy::NetworkProxy;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
@@ -444,6 +445,20 @@ fn terminate_process_on_network_denial(
         let message = network_denial_message_for_session(session.as_ref(), Some(deferred)).await;
         process.fail_and_terminate(message);
     })
+}
+
+/// Takes the transcript spill sink out of the process buffers and finalizes
+/// it, returning the pointer for the completed exec response. A no-op when
+/// spill is disabled or nothing overflowed. Runs once: the sink is removed.
+async fn finalize_exec_spill(process: &UnifiedExecProcess) -> Option<SpilledOutputRef> {
+    let mut sink = {
+        let mut guard = process.output_handles().output_buffer.lock().await;
+        guard.transcript.take_omitted_sink()
+    }?;
+    tokio::task::spawn_blocking(move || sink.finish())
+        .await
+        .ok()
+        .flatten()
 }
 
 impl UnifiedExecProcessManager {
@@ -828,6 +843,11 @@ impl UnifiedExecProcessManager {
             (None, exit_code)
         };
 
+        let spilled_output = if response_process_id.is_none() {
+            finalize_exec_spill(process.as_ref()).await
+        } else {
+            None
+        };
         let response = ExecCommandToolOutput {
             event_call_id: context.call_id.clone(),
             chunk_id,
@@ -844,6 +864,7 @@ impl UnifiedExecProcessManager {
             exit_code,
             original_token_count: Some(original_token_count),
             output_omitted_bytes,
+            spilled_output,
             hook_command: Some(request.hook_command.clone()),
             // 该字段由 handler 层按本次执行的环境说明回填（见 get_command 的 notice）。
             notice: None,
@@ -1100,6 +1121,11 @@ impl UnifiedExecProcessManager {
             }
         };
 
+        let spilled_output = if process_id.is_none() {
+            finalize_exec_spill(process.as_ref()).await
+        } else {
+            None
+        };
         let response = ExecCommandToolOutput {
             event_call_id,
             chunk_id,
@@ -1111,6 +1137,7 @@ impl UnifiedExecProcessManager {
             exit_code,
             original_token_count: Some(original_token_count),
             output_omitted_bytes,
+            spilled_output,
             hook_command: Some(hook_command),
             // 该字段由 handler 层按本次执行的环境说明回填（见 get_command 的 notice）。
             notice: None,
@@ -1327,6 +1354,7 @@ impl UnifiedExecProcessManager {
         tty: bool,
         environment: &codex_exec_server::Environment,
     ) -> Result<UnifiedExecProcess, UnifiedExecError> {
+        let spill_sink = tool_ctx.and_then(crate::tools::output_spill::exec_spill_sink);
         if environment.is_remote() || request.exec_server_shell_snapshot.is_some() {
             let backend = environment.get_exec_backend();
             let params = exec_server_params_for_request(
@@ -1359,8 +1387,12 @@ impl UnifiedExecProcessManager {
             } else {
                 OutputDrainPolicy::BoundedAfterExit
             };
-            return UnifiedExecProcess::from_exec_server_started(started, output_drain_policy)
-                .await;
+            return UnifiedExecProcess::from_exec_server_started(
+                started,
+                output_drain_policy,
+                spill_sink,
+            )
+            .await;
         }
 
         // TODO(anp): Keep PathUri through the local PTY/process launch boundary.
@@ -1431,7 +1463,7 @@ impl UnifiedExecProcessManager {
         .await;
         let spawned =
             spawn_result.map_err(|err| UnifiedExecError::create_process(err.to_string()))?;
-        UnifiedExecProcess::from_spawned(spawned, request.sandbox).await
+        UnifiedExecProcess::from_spawned(spawned, request.sandbox, spill_sink).await
     }
 
     #[tracing::instrument(

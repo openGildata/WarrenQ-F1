@@ -10,12 +10,15 @@ pub fn create_report_artifacts_tool() -> ToolSpec {
     let artifact_properties = BTreeMap::from([
         (
             "name".to_string(),
-            JsonSchema::string(Some("File name with extension, e.g. report.md.".to_string())),
+            JsonSchema::string(Some(
+                "File name with extension, e.g. report.md.".to_string(),
+            )),
         ),
         (
             "path".to_string(),
             JsonSchema::string(Some(
-                "Full absolute path of the file, e.g. E:\\work\\report.md or /work/report.md.".to_string(),
+                "Full absolute path of the file, e.g. E:\\work\\report.md or /work/report.md."
+                    .to_string(),
             )),
         ),
         (
@@ -32,7 +35,11 @@ pub fn create_report_artifacts_tool() -> ToolSpec {
         JsonSchema::array(
             JsonSchema::object(
                 artifact_properties,
-                Some(vec!["name".to_string(), "path".to_string(), "status".to_string()]),
+                Some(vec![
+                    "name".to_string(),
+                    "path".to_string(),
+                    "status".to_string(),
+                ]),
                 Some(false.into()),
             ),
             Some("Files produced or modified in this turn.".to_string()),

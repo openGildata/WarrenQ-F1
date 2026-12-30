@@ -92,25 +92,24 @@ pub(crate) fn effective_multi_agent_mode(step_context: &StepContext) -> Option<M
     let multi_agent_mode = match hint {
         Some(text) => MultiAgentMode::Custom(text.to_owned()),
         None => {
-            let (message, builtin) =
-                if settings.effective_reasoning_effort() == Some(ReasoningEffort::Ultra) {
-                    (multi_agent_messages.proactive, MultiAgentMode::Proactive)
-                } else {
-                    (
-                        multi_agent_messages.explicit,
-                        MultiAgentMode::ExplicitRequestOnly,
-                    )
-                };
+            let message = if settings.effective_reasoning_effort() == Some(ReasoningEffort::Ultra) {
+                multi_agent_messages.proactive
+            } else {
+                multi_agent_messages.explicit
+            };
             match message {
                 ResolvedMessage::Catalog(text) => MultiAgentMode::Custom(text.to_owned()),
-                ResolvedMessage::Bundled(_) => builtin,
+                // The bundled default is the tiered proactive policy at every
+                // effort level; catalog explicit/proactive text still wins above.
+                ResolvedMessage::Bundled(_) => MultiAgentMode::Proactive,
             }
         }
     };
 
+    // ThreadSpawn leaves have no spawn tool, so tiered dispatch guidance
+    // does not apply to them; their role hint already states the leaf rules.
     match &turn_context.session_source {
-        SessionSource::SubAgent(SubAgentSource::ThreadSpawn { .. })
-        | SessionSource::Cli
+        SessionSource::Cli
         | SessionSource::VSCode
         | SessionSource::Exec
         | SessionSource::Mcp

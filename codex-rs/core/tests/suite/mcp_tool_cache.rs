@@ -384,6 +384,7 @@ async fn apps_cache_filled_during_binding_capture_reaches_the_model() -> anyhow:
                     agent_path: None,
                     agent_nickname: None,
                     agent_role: None,
+                    agent_title: None,
                 })),
                 ..StartThreadOptions::new(test.config.clone())
             })
@@ -521,6 +522,7 @@ async fn cached_http_mcp_starts_lazily_for_subagents(
                 agent_path: None,
                 agent_nickname: None,
                 agent_role: None,
+                agent_title: None,
             })),
             ..StartThreadOptions::new(subagent_config)
         })
@@ -712,6 +714,7 @@ async fn cached_mcp_startup_is_eager_for_root_and_lazy_for_subagents() -> anyhow
                 agent_path: None,
                 agent_nickname: None,
                 agent_role: None,
+                agent_title: None,
             })),
             ..StartThreadOptions::new(fixture.config.clone())
         })

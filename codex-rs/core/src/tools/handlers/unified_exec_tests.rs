@@ -68,6 +68,48 @@ fn test_get_command_uses_default_shell_when_unspecified() -> anyhow::Result<()> 
 }
 
 #[test]
+fn test_get_command_rejects_nested_powershell_smell() -> anyhow::Result<()> {
+    // 样本 ord=79：双层 powershell -Command "...$..."，外层先把 $ 变量展开吃空。
+    let args: ExecCommandArgs = parse_arguments(
+        &serde_json::json!({
+            "cmd": r#"powershell -Command "$img=[System.Drawing.Image]::FromFile($src)""#
+        })
+        .to_string(),
+    )?;
+    let shell = Arc::new(Shell {
+        shell_type: ShellType::PowerShell,
+        shell_path: "pwsh".into(),
+    });
+    let err = get_command(
+        &args, shell, /*allow_login_shell*/ false, /*sandbox_active*/ false,
+    )
+    .expect_err("nested powershell smell must be rejected");
+    assert!(err.contains("双层"), "err={err}");
+    Ok(())
+}
+
+#[test]
+fn test_get_command_rewrites_semicolon_chain_with_exit_guards() -> anyhow::Result<()> {
+    // 样本 ord=392：分号串联掩盖前步失败，必须改写为退出码透传守卫。
+    let args: ExecCommandArgs = parse_arguments(
+        &serde_json::json!({"cmd": "python build.py; python inspect.py"}).to_string(),
+    )?;
+    let shell = Arc::new(Shell {
+        shell_type: ShellType::PowerShell,
+        shell_path: "pwsh".into(),
+    });
+    let resolved = get_command(
+        &args, shell, /*allow_login_shell*/ false, /*sandbox_active*/ false,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let script = resolved.command.last().expect("command script");
+    assert!(script.contains("python build.py"), "script={script}");
+    assert!(script.contains("$LASTEXITCODE"), "script={script}");
+    assert!(script.contains("python inspect.py"), "script={script}");
+    Ok(())
+}
+
+#[test]
 fn test_get_command_respects_explicit_bash_shell() -> anyhow::Result<()> {
     let json = r#"{"cmd": "echo hello", "shell": "/bin/bash"}"#;
 
@@ -121,12 +163,12 @@ fn test_get_command_keeps_path_prepends_after_login_startup() -> anyhow::Result<
     )?;
     let shell = Arc::new(get_shell(ShellType::Bash).expect("bash should be available"));
     let resolved = get_command(
-            &args,
-            Arc::clone(&shell),
-            /*allow_login_shell*/ true,
-            /*sandbox_active*/ false,
-        )
-        .map_err(anyhow::Error::msg)?;
+        &args,
+        Arc::clone(&shell),
+        /*allow_login_shell*/ true,
+        /*sandbox_active*/ false,
+    )
+    .map_err(anyhow::Error::msg)?;
     assert_eq!(
         resolved.command,
         shell.derive_exec_args(&args.cmd, /*use_login_shell*/ true)
@@ -186,12 +228,8 @@ fn test_get_command_runs_login_shell_when_path_is_readonly() -> anyhow::Result<(
         r#"{"cmd":"shopt -q login_shell || exit 90; case $- in *e*) ;; *) exit 91 ;; esac; /bin/sh -c 'printf \"%s\\n\" \"$PATH\"'; exit 23","login":true}"#,
     )?;
     let shell = Arc::new(get_shell(ShellType::Bash).expect("bash should be available"));
-    let resolved =
-        get_command(
-        &args,
-        shell,
-        /*allow_login_shell*/ true,
-        /*sandbox_active*/ false,
+    let resolved = get_command(
+        &args, shell, /*allow_login_shell*/ true, /*sandbox_active*/ false,
     )
     .map_err(anyhow::Error::msg)?;
     let command = resolved
@@ -255,7 +293,7 @@ fn test_get_command_does_not_change_nested_login_or_powershell() -> anyhow::Resu
             /*allow_login_shell*/ true,
             /*sandbox_active*/ false,
         )
-            .map_err(anyhow::Error::msg)?;
+        .map_err(anyhow::Error::msg)?;
         assert_eq!(
             (
                 resolved.command,
@@ -549,6 +587,7 @@ async fn exec_command_post_tool_use_payload_uses_output_for_noninteractive_one_s
         output_omitted_bytes: None,
         hook_command: Some("echo three".to_string()),
         notice: None,
+        spilled_output: None,
     };
     let invocation = invocation_for_payload("exec_command", "call-43", payload).await;
     let handler = ExecCommandHandler::default();
@@ -581,6 +620,7 @@ async fn exec_command_post_tool_use_payload_uses_output_for_interactive_completi
         output_omitted_bytes: None,
         hook_command: Some("echo three".to_string()),
         notice: None,
+        spilled_output: None,
     };
     let invocation = invocation_for_payload("exec_command", "call-44", payload).await;
     let handler = ExecCommandHandler::default();
@@ -614,6 +654,7 @@ async fn exec_command_post_tool_use_payload_skips_running_sessions() {
         output_omitted_bytes: None,
         hook_command: Some("echo three".to_string()),
         notice: None,
+        spilled_output: None,
     };
     let invocation = invocation_for_payload("exec_command", "call-45", payload).await;
     let handler = ExecCommandHandler::default();
@@ -642,6 +683,7 @@ async fn write_stdin_post_tool_use_payload_uses_original_exec_call_id_and_comman
         output_omitted_bytes: None,
         hook_command: Some("sleep 1; echo finished".to_string()),
         notice: None,
+        spilled_output: None,
     };
     let invocation = invocation_for_payload("write_stdin", "write-stdin-call", payload).await;
     let handler = WriteStdinHandler;
@@ -675,6 +717,7 @@ async fn write_stdin_post_tool_use_payload_keeps_parallel_session_metadata_separ
         output_omitted_bytes: None,
         hook_command: Some("sleep 2; echo alpha".to_string()),
         notice: None,
+        spilled_output: None,
     };
     let output_b = ExecCommandToolOutput {
         event_call_id: "exec-call-b".to_string(),
@@ -689,6 +732,7 @@ async fn write_stdin_post_tool_use_payload_keeps_parallel_session_metadata_separ
         output_omitted_bytes: None,
         hook_command: Some("sleep 1; echo beta".to_string()),
         notice: None,
+        spilled_output: None,
     };
     let invocation_b = invocation_for_payload("write_stdin", "write-call-b", payload.clone()).await;
     let invocation_a = invocation_for_payload("write_stdin", "write-call-a", payload).await;

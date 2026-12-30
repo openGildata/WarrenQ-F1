@@ -269,7 +269,7 @@ async fn cyber_access_program_is_inherited_by_child_turns() -> Result<()> {
     ] {
         let is_v2 = namespace == "collaboration";
         let spawn_arguments = if is_v2 {
-            json!({"message": "inspect the repository", "task_name": "worker", "fork_turns": fork_turns})
+            json!({"message": "inspect the repository", "task_name": "worker", "title": "Worker task", "fork_turns": fork_turns})
         } else {
             json!({"message": "inspect the repository"})
         };
