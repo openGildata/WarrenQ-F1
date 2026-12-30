@@ -318,8 +318,7 @@ fn output_context(cwd: Option<&Path>, job_name: &str, run_id: &str) -> String {
         "本轮定时任务的默认正式产物目录是 `{}`。\
         有实际文件产物时，直接在工作空间的 `cron/` 下创建目录和写入文件，无需申请权限。\
         使用命令生成时，将命令的 workdir 设为 `{}`，以相对路径 `{}` 创建本轮目录并写入。\
-        任务明确指定工作空间内的其他目录时，仍需按原有流程请求写入权限。\
-        成功生成文件后，在回复中附上可点击的真实文件链接。",
+        任务明确指定工作空间内的其他目录时，仍需按原有流程请求写入权限。",
         directory.display(),
         cron_root.display(),
         relative_dir.display(),
