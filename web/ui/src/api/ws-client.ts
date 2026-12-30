@@ -9,6 +9,7 @@ export type RpcId = string | number;
 interface Pending {
   resolve: (v: unknown) => void;
   reject: (e: Error) => void;
+  timer?: ReturnType<typeof setTimeout>;
 }
 
 interface ThreadListResult {
@@ -121,6 +122,7 @@ export class XiaoQWsClient {
         const p = this.pending.get(msg.id as RpcId);
         if (!p) return;
         this.pending.delete(msg.id as RpcId);
+        if (p.timer !== undefined) clearTimeout(p.timer);
         if ("error" in msg) {
           const e = msg.error as { code?: number; message?: string };
           p.reject(new Error(`rpc ${e.code ?? "?"}: ${e.message ?? "error"}`));
@@ -151,7 +153,10 @@ export class XiaoQWsClient {
       // 断线后握手态失效：重连必须重新 initialize。
       this.initialized = false;
       this.initializing = null;
-      for (const [, p] of this.pending) p.reject(new Error("ws closed"));
+      for (const [, p] of this.pending) {
+        if (p.timer !== undefined) clearTimeout(p.timer);
+        p.reject(new Error("ws closed"));
+      }
       this.pending.clear();
     };
   }
@@ -161,14 +166,24 @@ export class XiaoQWsClient {
     const id = this.nextId++;
     const payload = JSON.stringify({ id, method, params });
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-      this.ws!.send(payload);
-      setTimeout(() => {
+      const timer = setTimeout(() => {
         if (this.pending.has(id)) {
           this.pending.delete(id);
           reject(new Error(`rpc timeout: ${method}`));
         }
       }, timeoutMs);
+      this.pending.set(id, {
+        resolve: resolve as (v: unknown) => void,
+        reject,
+        timer,
+      });
+      try {
+        this.ws!.send(payload);
+      } catch (e) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        throw e;
+      }
     });
   }
 
