@@ -116,7 +116,7 @@ async fn spawned_subagents_apply_configured_developer_instruction_precedence(
     const SPAWN_CALL_ID: &str = "spawn-instruction-override-worker";
 
     let server = responses::start_mock_server().await;
-    let mut spawn_args = json!({"message": CHILD_PROMPT, "task_name": "worker"});
+    let mut spawn_args = json!({"message": CHILD_PROMPT, "task_name": "worker", "title": "Worker task", "title": "Worker task"});
     if let Some(fork_turns) = fork_turns {
         spawn_args["fork_turns"] = json!(fork_turns);
     }
@@ -330,6 +330,7 @@ async fn compacted_full_history_fork_replaces_parent_developer_instructions() ->
                 &serde_json::to_string(&json!({
                     "message": CHILD_PROMPT,
                     "task_name": "compacted_worker",
+                    "title": "Compacted worker",
                 }))?,
             ),
             responses::ev_completed("parent-spawn-after-compaction"),
@@ -547,7 +548,7 @@ async fn cold_resume_preserves_effective_developer_instructions_for_worker(
     let redirect_base_url = format!("{}/v1", redirect_server.uri());
     let mut spawn_args = json!({
         "message": INITIAL_TASK,
-        "task_name": "worker",
+        "task_name": "worker", "title": "Worker task",
         "fork_turns": "none",
         "reasoning_effort": "low",
     });

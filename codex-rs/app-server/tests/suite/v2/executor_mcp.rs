@@ -706,7 +706,7 @@ async fn cached_executor_mcp_cannot_read_host_token_after_capability_downgrade()
                 "spawn-credential-worker",
                 "collaboration",
                 "spawn_agent",
-                &json!({"task_name": "worker", "message": CHILD_PROMPT, "fork_turns": "none"})
+                &json!({"task_name": "worker", "title": "Worker task", "message": CHILD_PROMPT, "fork_turns": "none"})
                     .to_string(),
             )],
         ),

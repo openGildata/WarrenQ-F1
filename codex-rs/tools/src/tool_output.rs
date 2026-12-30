@@ -8,6 +8,18 @@ use serde_json::Value as JsonValue;
 
 use crate::ToolPayload;
 
+/// Pointer to a full tool output spilled to the local store by the producer
+/// itself (for example the exec transcript middle segment).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpilledOutputInfo {
+    pub output_id: String,
+    pub kind: String,
+    pub tool: Option<String>,
+    pub call_id: Option<String>,
+    pub bytes: u64,
+    pub lines: u64,
+}
+
 /// Model-facing output contract returned by executable tool runtimes.
 pub trait ToolOutput: Send {
     /// Returns a deliberately lossy diagnostic representation, before telemetry size limits.
@@ -31,6 +43,19 @@ pub trait ToolOutput: Send {
     /// Overrides history's fallback token limit after tool-specific truncation.
     /// Include any serialization allowance; history uses this limit unchanged.
     fn fallback_token_limit_override(&self) -> Option<usize> {
+        None
+    }
+
+    /// Full model-facing text to spill when this output's preview was already
+    /// truncated by the output itself (not by history). `None` keeps the
+    /// envelope text as the spill source.
+    fn spill_text(&self) -> Option<String> {
+        None
+    }
+
+    /// Output already spilled by the producer; history attaches this pointer
+    /// instead of spilling the (already truncated) envelope text again.
+    fn spilled_output(&self) -> Option<SpilledOutputInfo> {
         None
     }
 
@@ -89,6 +114,14 @@ where
 
     fn fallback_token_limit_override(&self) -> Option<usize> {
         (**self).fallback_token_limit_override()
+    }
+
+    fn spill_text(&self) -> Option<String> {
+        (**self).spill_text()
+    }
+
+    fn spilled_output(&self) -> Option<SpilledOutputInfo> {
+        (**self).spilled_output()
     }
 
     fn to_response_item(&self, call_id: &str, payload: &ToolPayload) -> ResponseInputItem {

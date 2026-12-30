@@ -136,6 +136,7 @@ mod tests {
             agent_path: None,
             agent_nickname: None,
             agent_role: None,
+            agent_title: None,
         });
 
         assert!(source_kind_matches(

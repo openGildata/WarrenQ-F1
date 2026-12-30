@@ -1065,6 +1065,13 @@
                     "null"
                   ]
                 },
+                "agent_title": {
+                  "description": "User-facing short task title supplied at spawn; absent from older records.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
                 "depth": {
                   "format": "int32",
                   "type": "integer"
@@ -1993,6 +2000,13 @@
             },
             "agentThreadId": {
               "type": "string"
+            },
+            "agentTitle": {
+              "description": "User-facing short task title supplied at spawn; absent from older records.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "id": {
               "type": "string"

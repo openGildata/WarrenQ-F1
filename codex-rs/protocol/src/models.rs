@@ -1342,6 +1342,77 @@ impl ResponseItem {
         }
     }
 
+    /// Folds an `AgentMessage`'s encrypted content parts into its visible text.
+    ///
+    /// Third-party gateways drop content parts they do not understand, so an
+    /// agent message whose body travels as `encrypted_content` arrives empty.
+    /// Callers targeting such a provider flatten every part, in order, into one
+    /// `input_text` so the body stays readable. A message that is already
+    /// plaintext is left untouched.
+    ///
+    /// Returns whether any encrypted part was folded.
+    pub fn flatten_agent_message_encrypted_content(&mut self) -> bool {
+        let Self::AgentMessage { content, .. } = self else {
+            return false;
+        };
+        if !content
+            .iter()
+            .any(|part| matches!(part, AgentMessageInputContent::EncryptedContent { .. }))
+        {
+            return false;
+        }
+        let mut text = String::new();
+        for part in content.iter() {
+            match part {
+                AgentMessageInputContent::InputText { text: chunk } => text.push_str(chunk),
+                AgentMessageInputContent::EncryptedContent { encrypted_content } => {
+                    text.push_str(encrypted_content)
+                }
+            }
+        }
+        *content = vec![AgentMessageInputContent::InputText { text }];
+        true
+    }
+
+    /// Re-targets an `AgentMessage` as a plain user message.
+    ///
+    /// Third-party gateways drop the whole `agent_message` item type, not just
+    /// its unknown content parts: an inter-agent message then reaches the model
+    /// as if it had never been sent (observed on the gildata/DeepSeek gateway,
+    /// where both `NEW_TASK` and `FINAL_ANSWER` vanished). The rendered text
+    /// already names its message type, author, recipient and payload, so it can
+    /// travel as ordinary user input.
+    ///
+    /// Returns whether the item was re-targeted.
+    pub fn agent_message_as_user_message(&mut self) -> bool {
+        let Self::AgentMessage { content, .. } = self else {
+            return false;
+        };
+        let content = content
+            .iter()
+            .map(|part| match part {
+                AgentMessageInputContent::InputText { text } => {
+                    ContentItem::InputText { text: text.clone() }
+                }
+                AgentMessageInputContent::EncryptedContent { encrypted_content } => {
+                    ContentItem::InputText {
+                        text: encrypted_content.clone(),
+                    }
+                }
+            })
+            .collect::<Vec<_>>();
+        *self = Self::Message {
+            encrypted_content: None,
+            status: None,
+            id: None,
+            role: "user".to_string(),
+            content,
+            phase: None,
+            internal_chat_message_metadata_passthrough: None,
+        };
+        true
+    }
+
     /// Returns the wire type name for this response item.
     pub fn item_type(&self) -> &'static str {
         match self {
@@ -2627,6 +2698,145 @@ mod tests {
         ];
 
         assert_eq!(plaintext_agent_message_content(&content), None);
+    }
+
+    fn agent_message_item(content: Vec<AgentMessageInputContent>) -> ResponseItem {
+        ResponseItem::AgentMessage {
+            id: None,
+            author: "/root".to_string(),
+            recipient: "/root/worker".to_string(),
+            content,
+            internal_chat_message_metadata_passthrough: None,
+        }
+    }
+
+    #[test]
+    fn flatten_agent_message_folds_encrypted_body_into_the_header_text() {
+        let mut item = agent_message_item(vec![
+            AgentMessageInputContent::InputText {
+                text: "Message Type: NEW_TASK\nTask name: /root/worker\nSender: /root\nPayload:\n"
+                    .to_string(),
+            },
+            AgentMessageInputContent::EncryptedContent {
+                encrypted_content: "the actual task".to_string(),
+            },
+        ]);
+
+        assert!(item.flatten_agent_message_encrypted_content());
+        assert_eq!(
+            item,
+            agent_message_item(vec![AgentMessageInputContent::InputText {
+                text: "Message Type: NEW_TASK\nTask name: /root/worker\nSender: /root\nPayload:\nthe actual task"
+                    .to_string(),
+            }])
+        );
+        // Idempotent: a second pass has nothing left to fold.
+        assert!(!item.flatten_agent_message_encrypted_content());
+    }
+
+    #[test]
+    fn flatten_agent_message_leaves_plaintext_and_other_items_alone() {
+        let plaintext = agent_message_item(vec![AgentMessageInputContent::InputText {
+            text: "already readable".to_string(),
+        }]);
+        let mut copy = plaintext.clone();
+        assert!(!copy.flatten_agent_message_encrypted_content());
+        assert_eq!(copy, plaintext);
+
+        let mut message = ResponseItem::Message {
+            encrypted_content: Some("top-level".to_string()),
+            status: None,
+            id: None,
+            role: "assistant".to_string(),
+            content: vec![ContentItem::OutputText {
+                annotations: None,
+                logprobs: None,
+                text: "visible".to_string(),
+            }],
+            phase: None,
+            internal_chat_message_metadata_passthrough: None,
+        };
+        let untouched = message.clone();
+        assert!(!message.flatten_agent_message_encrypted_content());
+        assert_eq!(message, untouched);
+    }
+
+    #[test]
+    fn agent_message_as_user_message_carries_every_part_as_user_text() {
+        let mut item = agent_message_item(vec![AgentMessageInputContent::InputText {
+            text: "Message Type: NEW_TASK\nPayload:\nthe actual task".to_string(),
+        }]);
+
+        assert!(item.agent_message_as_user_message());
+        assert_eq!(
+            item,
+            ResponseItem::Message {
+                encrypted_content: None,
+                status: None,
+                id: None,
+                role: "user".to_string(),
+                content: vec![ContentItem::InputText {
+                    text: "Message Type: NEW_TASK\nPayload:\nthe actual task".to_string(),
+                }],
+                phase: None,
+                internal_chat_message_metadata_passthrough: None,
+            }
+        );
+        // Nothing left to re-target.
+        assert!(!item.agent_message_as_user_message());
+    }
+
+    #[test]
+    fn agent_message_as_user_message_keeps_an_encrypted_body_readable() {
+        let mut item = agent_message_item(vec![
+            AgentMessageInputContent::InputText {
+                text: "Message Type: NEW_TASK\nPayload:\n".to_string(),
+            },
+            AgentMessageInputContent::EncryptedContent {
+                encrypted_content: "the actual task".to_string(),
+            },
+        ]);
+
+        assert!(item.agent_message_as_user_message());
+        assert_eq!(
+            item,
+            ResponseItem::Message {
+                encrypted_content: None,
+                status: None,
+                id: None,
+                role: "user".to_string(),
+                content: vec![
+                    ContentItem::InputText {
+                        text: "Message Type: NEW_TASK\nPayload:\n".to_string(),
+                    },
+                    ContentItem::InputText {
+                        text: "the actual task".to_string(),
+                    },
+                ],
+                phase: None,
+                internal_chat_message_metadata_passthrough: None,
+            }
+        );
+    }
+
+    #[test]
+    fn agent_message_as_user_message_ignores_other_items() {
+        let mut message = ResponseItem::Message {
+            encrypted_content: None,
+            status: None,
+            id: None,
+            role: "assistant".to_string(),
+            content: vec![ContentItem::OutputText {
+                annotations: None,
+                logprobs: None,
+                text: "visible".to_string(),
+            }],
+            phase: None,
+            internal_chat_message_metadata_passthrough: None,
+        };
+        let untouched = message.clone();
+        assert!(!message.agent_message_as_user_message());
+        assert_eq!(message, untouched);
     }
 
     #[test]

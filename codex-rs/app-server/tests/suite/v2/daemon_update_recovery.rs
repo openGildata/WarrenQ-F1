@@ -233,6 +233,7 @@ async fn managed_shutdown_skips_nonpersistent_threads_and_tolerates_save_failure
                 agent_path: None,
                 agent_nickname: None,
                 agent_role: None,
+                agent_title: None,
             },
         )
     } else {
@@ -379,7 +380,7 @@ async fn managed_force_shutdown_exits_with_blocked_rollout_writer() -> Result<()
                     "spawn-child",
                     "collaboration",
                     "spawn_agent",
-                    r#"{"task_name":"child","message":"Wait here","fork_turns":"none"}"#,
+                    r#"{"task_name":"child","title":"Child task","message":"Wait here","fork_turns":"none"}"#,
                 ),
                 responses::ev_completed("spawn-child"),
             ]),

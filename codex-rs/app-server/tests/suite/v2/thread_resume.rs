@@ -2109,6 +2109,7 @@ async fn unloaded_thread_goal_mutations_respect_parent_ownership() -> Result<()>
         agent_path: None,
         agent_nickname: None,
         agent_role: None,
+        agent_title: None,
     });
     let mut app = TestAppServer::builder()
         .with_codex_home(codex_home.path())

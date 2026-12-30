@@ -99,6 +99,7 @@ pub(crate) fn thread_extensions(
     codex_mcp_extension::install_plugins(&mut builder, environment_manager);
     codex_web_search_extension::install(&mut builder, auth_manager.clone());
     codex_jy_financial_data_extension::install(&mut builder);
+    codex_python_exec_extension::install(&mut builder);
     codex_image_generation_extension::install(&mut builder, auth_manager, |config: &Config| {
         Some(config.codex_home.clone())
     });

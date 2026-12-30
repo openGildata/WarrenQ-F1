@@ -1589,6 +1589,13 @@
             "agentThreadId": {
               "type": "string"
             },
+            "agentTitle": {
+              "description": "User-facing short task title supplied at spawn; absent from older records.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "id": {
               "type": "string"
             },

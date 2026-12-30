@@ -283,6 +283,10 @@ pub struct ResponsesApiRequest {
     pub stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// Per-response output cap (reasoning + visible output). `None` omits the
+    /// field and leaves the provider's own default in effect.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
     pub input: Vec<ResponseItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<ResponsesApiTools>,
@@ -318,6 +322,7 @@ impl<'a> From<&'a ResponsesApiRequest> for ResponseCreateWsRequest<'a> {
             stream_options: request.stream_options.as_ref(),
             include: &request.include,
             service_tier: request.service_tier.as_deref(),
+            max_output_tokens: request.max_output_tokens,
             prompt_cache_key: request.prompt_cache_key.as_deref(),
             text: request.text.as_ref(),
             generate: None,
@@ -335,6 +340,8 @@ pub struct ResponseCreateWsRequest<'a> {
     pub stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_response_id: Option<String>,
     pub input: &'a [ResponseItem],

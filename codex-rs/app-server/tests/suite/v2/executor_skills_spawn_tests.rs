@@ -156,7 +156,7 @@ async fn spawned_agent_inherits_selected_executor_skill(
                     "collaboration",
                     "spawn_agent",
                     &json!({
-                        "task_name": "worker",
+                        "task_name": "worker", "title": "Worker task",
                         "message": "List the executor skills and read the deploy skill.",
                         "fork_turns": fork_turns,
                     })
