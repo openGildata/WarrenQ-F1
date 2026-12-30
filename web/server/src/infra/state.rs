@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use crate::channels::ChannelManager;
-use crate::cron::CronScheduler;
 use crate::cron::approval::CronApprovalHub;
+use crate::cron::CronScheduler;
 use crate::experts::ExpertStore;
 use crate::handlers::thread_title::TitleGenerator;
 use crate::infra::auth::AuthConfig;

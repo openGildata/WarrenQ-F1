@@ -922,7 +922,8 @@ impl ChannelManager {
         let existed = self.dingtalk.remove_account(account_id).await;
         // 立刻释放监听器登记：删除后马上重新注册同一账号时能正常起连接，
         // 旧循环靠 `get_internal(...).is_none()` 自行退出。
-        self.release_monitor(&format!("dingtalk:{account_id}")).await;
+        self.release_monitor(&format!("dingtalk:{account_id}"))
+            .await;
         existed
     }
 
@@ -1050,6 +1051,7 @@ impl ChannelManager {
                         }
                     }
                     if !dingtalk::is_robot_topic(&topic) {
+                        tracing::debug!("dingtalk stream callback ignored topic={topic}");
                         continue;
                     }
                     let robot = match dingtalk::parse_stream_robot_data(&data) {
@@ -1059,9 +1061,24 @@ impl ChannelManager {
                             continue;
                         }
                     };
+                    // 入站可观测性：只记 chat/类型/字数（不落正文），
+                    // 复测时能一眼分清「钉钉没推」与「推了但被过滤/跑 turn 失败」。
                     if robot.text.trim().is_empty() || robot.sender_id.trim().is_empty() {
+                        tracing::info!(
+                            "dingtalk robot message skipped account={account_id} chat={} type={} sender_empty={} text_empty={}",
+                            robot.chat_id(),
+                            robot.conversation_type,
+                            robot.sender_id.trim().is_empty(),
+                            robot.text.trim().is_empty()
+                        );
                         continue;
                     }
+                    tracing::info!(
+                        "dingtalk robot message account={account_id} chat={} type={} chars={}",
+                        robot.chat_id(),
+                        robot.conversation_type,
+                        robot.text.chars().count()
+                    );
                     let im = robot.to_im_message(&message_id);
                     // 本轮必须在**后台任务**里跑，不能内联 await：一轮 turn 可能几分钟，
                     // 渠道内人工审批还能等 180s（总量上限 3600s），期间读循环不 poll
@@ -1095,11 +1112,7 @@ impl ChannelManager {
                             Err(e) => {
                                 let _ = this
                                     .dingtalk
-                                    .send_texts(
-                                        &account,
-                                        &im.chat_id,
-                                        &format!("处理失败：{e}"),
-                                    )
+                                    .send_texts(&account, &im.chat_id, &format!("处理失败：{e}"))
                                     .await;
                             }
                         }

@@ -247,6 +247,48 @@ fn spawn_child(
 }
 
 /// `ws://127.0.0.1:18705[/path]` -> `127.0.0.1:18705`
+/// PATH 段是否落在 `Microsoft\WindowsApps` 商店别名目录（其下 python.exe 是 0 字节桩，不算系统 Python）。
+fn is_windows_apps_segment(segment: &str) -> bool {
+    let parts: Vec<String> = segment
+        .trim_matches('"')
+        .split(['\\', '/'])
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    parts
+        .windows(2)
+        .any(|pair| pair[0] == "microsoft" && pair[1] == "windowsapps")
+}
+
+/// PATH 上是否存在真实系统 Python（非别名段的非空 python.exe/python3.exe）。
+fn path_has_system_python(path_value: &str) -> bool {
+    for segment in path_value.split(';') {
+        let segment = segment.trim().trim_matches('"');
+        if segment.is_empty() || is_windows_apps_segment(segment) {
+            continue;
+        }
+        for name in ["python.exe", "python3.exe"] {
+            let candidate = Path::new(segment).join(name);
+            if std::fs::metadata(&candidate)
+                .map(|m| m.is_file() && m.len() > 0)
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn path_contains_dir(path_value: &str, dir: &str) -> bool {
+    path_value.split(';').any(|segment| {
+        segment
+            .trim()
+            .trim_matches('"')
+            .eq_ignore_ascii_case(dir.trim())
+    })
+}
+
 fn ws_to_tcp_addr(ws: &str) -> Option<String> {
     let s = ws
         .strip_prefix("ws://")
@@ -459,7 +501,19 @@ fn run() -> i32 {
     let experts_dir_str = experts_dir.to_string_lossy().to_string();
     // 两套网关必须同时下发给 app-server：模型 responses 与 JY 工具跑在该进程内，
     // 少给 GILDATA_AI_BASE_URL 就会回退 `{GILDATA_BASE_URL}/assistant/v2`（打错网关）。
-    let app_env: Vec<(&str, &str)> = vec![
+    // 内置便携 pwsh 7（与桌面壳同口径）：包目录旁 tools/powershell/pwsh.exe 存在时
+    // 经 CODEX_POWERSHELL_PATH 告诉 app-server，沙箱发现真实 pwsh 后优先于商店别名/5.1。
+    let bundled_pwsh_str = {
+        let candidate = cfg
+            .base_dir
+            .join("tools")
+            .join("powershell")
+            .join("pwsh.exe");
+        candidate
+            .is_file()
+            .then(|| candidate.to_string_lossy().to_string())
+    };
+    let mut app_env: Vec<(&str, &str)> = vec![
         ("CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED", "1"),
         ("GILDATA_BASE_URL", cfg.gildata_base.as_str()),
         ("GILDATA_FRONT_BASE_URL", cfg.gildata_front.as_str()),
@@ -473,6 +527,56 @@ fn run() -> i32 {
         ("CODEX_WEB_SERVER_URL", web_server_url.as_str()),
         ("CODEX_EXPERTS_DIR", experts_dir_str.as_str()),
     ];
+    if let Some(pwsh_path) = bundled_pwsh_str.as_deref() {
+        println!("bundled pwsh: {pwsh_path}");
+        app_env.push(("CODEX_POWERSHELL_PATH", pwsh_path));
+    }
+    // 内置便携 Python（与桌面壳同口径）：无系统 Python 且未设 JY_PYTHON 时设 JY_PYTHON
+    // 并前置 PATH；有系统 Python 时只追加尾部让附带 uv/uvx 可达，系统解释器优先。
+    let bundled_python_dir = {
+        let candidate = cfg.base_dir.join("tools").join("python").join("python.exe");
+        if candidate.is_file() {
+            candidate.parent().map(Path::to_path_buf)
+        } else {
+            None
+        }
+    };
+    let host_path = std::env::var("PATH").unwrap_or_default();
+    let jy_python_preset = std::env::var("JY_PYTHON")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    let has_system_python = path_has_system_python(&host_path);
+    let mut python_jy_value: Option<String> = None;
+    let mut python_path_value: Option<String> = None;
+    if let Some(dir) = bundled_python_dir {
+        let dir_str = dir.to_string_lossy().to_string();
+        if !jy_python_preset && !has_system_python {
+            python_jy_value = Some(dir.join("python.exe").to_string_lossy().to_string());
+            python_path_value = Some(if host_path.trim().is_empty() {
+                dir_str.clone()
+            } else {
+                format!("{dir_str};{host_path}")
+            });
+        } else if !path_contains_dir(&host_path, &dir_str) {
+            python_path_value = Some(if host_path.trim().is_empty() {
+                dir_str.clone()
+            } else {
+                format!("{host_path};{dir_str}")
+            });
+        }
+    }
+    if let Some(jy_python) = python_jy_value.as_deref() {
+        println!("bundled python (no system python): JY_PYTHON={jy_python}");
+        app_env.push(("JY_PYTHON", jy_python));
+    }
+    if let Some(path_value) = python_path_value.as_deref() {
+        if has_system_python || jy_python_preset {
+            println!("bundled python dir appended to PATH (uv reachable, system python preferred)");
+        } else {
+            println!("bundled python dir prepended to PATH");
+        }
+        app_env.push(("PATH", path_value));
+    }
     let mut app_child = match spawn_child(
         &app_program,
         &app_args,
@@ -516,6 +620,9 @@ fn run() -> i32 {
         &[
             ("GILDATA_BASE_URL", cfg.gildata_base.as_str()),
             ("GILDATA_FRONT_BASE_URL", cfg.gildata_front.as_str()),
+            // AI 基址下发给 web-server 仅供标题生成的一次直连调用（须与 app-server 同值）。
+            ("GILDATA_AI_BASE_URL", cfg.gildata_ai.as_str()),
+            ("GILDATA_AI_AUTH_STYLE", cfg.gildata_ai_auth_style.as_str()),
             // 终端登录第一步签发方（web-server zd_login）：必须与 BASE 成对。
             ("GILDATA_LOGIN_ENV", cfg.gildata_login_env.as_str()),
             // 与 app-server 同一个专家目录（安装/扫描处，也是 core 的只读信任根）。

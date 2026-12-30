@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use tokio::sync::{RwLock, oneshot};
+use tokio::sync::{oneshot, RwLock};
 
 /// 单次审批等待超时（秒）：超时按拒绝处理，`turn` 继续。
 pub const APPROVAL_WAIT_SECS: u64 = 180;

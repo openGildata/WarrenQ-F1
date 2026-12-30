@@ -167,7 +167,17 @@ async fn main() {
     // 内存唯一真相源：登录写、登出清、重启即失效；cron 日历与 handlers 共用同一 Arc。
     let gildata_session: Arc<tokio::sync::RwLock<Option<infra::state::GildataSession>>> =
         Arc::new(tokio::sync::RwLock::new(None));
-    let titles = Arc::new(handlers::thread_title::TitleGenerator::default());
+    let titles = Arc::new(handlers::thread_title::TitleGenerator::new(
+        handlers::thread_title::TitleDeps {
+            http_client: http_client.clone(),
+            gildata_session: gildata_session.clone(),
+            gildata_ai_base_url: cfg.gildata_ai_base_url.clone(),
+            gildata_ai_auth_style: cfg.gildata_ai_auth_style.clone(),
+            gildata_base_url: cfg.gildata_base_url.clone(),
+            model_providers_file: cfg.model_providers_file.clone(),
+            codex_home: cfg.codex_home.clone(),
+        },
+    ));
     let cron_approvals = Arc::new(cron::approval::CronApprovalHub::default());
     let cron = cron::CronScheduler::new(
         cfg.cron_file.clone(),
@@ -281,6 +291,7 @@ async fn main() {
         .route("/readyz", get(healthz))
         .route("/api/config", get(api_config))
         .route("/rpc", get(rpc_proxy_handler))
+        .route("/rpc/documents/{workspace}/{thread}", get(handlers::documents::connect))
         .route("/api/workspaces", get(list_workspaces).post(create_workspace))
         .route("/api/workspaces/{id}", delete(delete_workspace))
         .route("/api/workspaces/{id}/files/recent", get(list_recent_files))

@@ -45,7 +45,7 @@ pub struct StoredModelProvider {
 /// 文件形状 `{providers:{id:entry}}`。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-struct ModelProvidersConfig {
+pub(crate) struct ModelProvidersConfig {
     #[serde(default)]
     pub providers: HashMap<String, StoredModelProvider>,
 }
@@ -227,7 +227,8 @@ fn codex_home_of(state: &AppState) -> PathBuf {
     state.codex_home.clone()
 }
 
-fn load_config(path: &Path) -> ModelProvidersConfig {
+/// 读 provider 存储（标题直连解析自定义 provider 时复用同一真相源）。
+pub(crate) fn load_config(path: &Path) -> ModelProvidersConfig {
     match std::fs::read(path) {
         Ok(b) => serde_json::from_slice::<ModelProvidersConfig>(&b).unwrap_or_default(),
         Err(_) => ModelProvidersConfig::default(),

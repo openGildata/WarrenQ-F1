@@ -11,7 +11,7 @@ use std::path::Path;
 
 use lettre::AsyncTransport;
 
-use super::email_store::{EmailStore, is_valid_email};
+use super::email_store::{is_valid_email, EmailStore};
 
 /// 附件总大小上限（base64 解码后字节数）：超限降级仅正文，不抛错（源 `MAX_ATTACHMENT_TOTAL_BYTES`）。
 pub const MAX_ATTACHMENT_TOTAL_BYTES: usize = 20 * 1024 * 1024;

@@ -69,7 +69,7 @@ pub(super) async fn load_artifacts(
     .unwrap_or_default()
 }
 
-async fn read_history(upstream: &str, session: &str) -> Option<Value> {
+pub(super) async fn read_history(upstream: &str, session: &str) -> Option<Value> {
     tokio::time::timeout(Duration::from_secs(4), async {
         let mut conn = UpstreamConn::connect(upstream, "xiaoq-web-cron-artifacts", false)
             .await
@@ -243,7 +243,7 @@ pub(crate) fn turn_artifacts(cwd: &Path, turn: &Value) -> Vec<PathBuf> {
 ///
 /// `output` 在协议里是 `FunctionCallOutputBody`：文本走 `Text(String)`（序列化为
 /// 裸字符串），内容项走数组。这里对两种形状都做尽力解析，其余类型一律跳过。
-fn declared_artifact_paths(item: &Value, cwd: &Path) -> Vec<PathBuf> {
+pub(super) fn declared_artifact_paths(item: &Value, cwd: &Path) -> Vec<PathBuf> {
     let is_report = item.get("type").and_then(Value::as_str) == Some("functionCallOutput")
         && item
             .get("name")
@@ -320,7 +320,7 @@ pub(crate) fn delivery_files(
         .collect()
 }
 
-fn checked_workspace_path(cwd: &Path, root: &Path, path: &Path) -> Option<PathBuf> {
+pub(super) fn checked_workspace_path(cwd: &Path, root: &Path, path: &Path) -> Option<PathBuf> {
     let relative = path
         .strip_prefix(cwd)
         .or_else(|_| path.strip_prefix(root))
@@ -435,7 +435,7 @@ fn resolve_local_path(raw: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     is_local_absolute(&resolved).then_some(resolved)
 }
 
-fn is_local_absolute(path: &Path) -> bool {
+pub(super) fn is_local_absolute(path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};

@@ -75,6 +75,13 @@ pub struct ServerConfig {
     /// 如 `https://test.webhome.in.gildata.com`。terminalWQ/交易日历族只用此基址的 origin。
     /// `None` = 未配置，terminal 族回 502（不回退 BASE，避免 `:8082` 误打 HTTPS 端口）。
     pub gildata_front_base_url: Option<String>,
+    /// AI 网关基址（`$GILDATA_AI_BASE_URL` > `$GILDATA_SHIM_BASE_URL`，已含服务前缀，直接拼 `/responses`）。
+    /// 仅供标题生成直连模型用（口径镜像 app-server 的 `gildata_base_url_from_env`，
+    /// web-server 是独立 crate 不能依赖 `model-provider-info`，故在此复刻优先级）。
+    /// `None` 时标题链路回退 `{gildata_base_url}/assistant/v2`，再无则生产默认（标题模块内）。
+    pub gildata_ai_base_url: Option<String>,
+    /// AI 网关鉴权头风格覆写（`$GILDATA_AI_AUTH_STYLE`：`raw`/`bearer`），缺省按基址自动判定（标题模块内）。
+    pub gildata_ai_auth_style: Option<String>,
     /// 前缀转发规则（`--proxy-target prefix=target` / `$CODEX_WEB_PROXY_TARGETS`）。
     /// 默认始终包含 `group1`：有 gildata 基址时目标为其 origin，否则 `target=None`（回 502）。
     pub proxy_rules: Vec<ProxyRule>,
@@ -129,6 +136,21 @@ pub fn parse_args() -> ServerConfig {
         .ok()
         .or_else(|| std::env::var("GILDATA_FRONT_BASE_URL").ok());
     let mut gildata_front_base_url: Option<String> = std::env::var("GILDATA_FRONT_BASE_URL").ok();
+    // AI 基址优先级与 app-server `gildata_base_url_from_env` 一致：AI env > SHIM env（`off` = 未设）。
+    let gildata_ai_base_url: Option<String> = std::env::var("GILDATA_AI_BASE_URL")
+        .ok()
+        .map(|v| v.trim().trim_end_matches('/').to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::env::var("GILDATA_SHIM_BASE_URL")
+                .ok()
+                .map(|v| v.trim().trim_end_matches('/').to_string())
+                .filter(|v| !v.is_empty() && v != "off")
+        });
+    let gildata_ai_auth_style: Option<String> = std::env::var("GILDATA_AI_AUTH_STYLE")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
     let mut proxy_rules = proxy_rules_from_env();
     let mut proxy_targets_cli: Vec<String> = Vec::new();
     let mut channels_approval = crate::channels::approval::approval_prompt_from_env();
@@ -362,6 +384,8 @@ pub fn parse_args() -> ServerConfig {
         gildata_front_base_url: gildata_front_base_url
             .map(|v| v.trim().trim_end_matches('/').to_string())
             .filter(|v| !v.is_empty()),
+        gildata_ai_base_url,
+        gildata_ai_auth_style,
         proxy_rules,
         channels_approval,
         internal_token: internal_token
@@ -641,8 +665,8 @@ pub fn default_workspace_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{
-        ProxyRule, normalize_project_dot_dir, normalize_project_dot_id, origin_of_url,
-        parse_proxy_rule, resolve_seeded_json_file, upsert_proxy_rule,
+        normalize_project_dot_dir, normalize_project_dot_id, origin_of_url, parse_proxy_rule,
+        resolve_seeded_json_file, upsert_proxy_rule, ProxyRule,
     };
     use std::path::PathBuf;
 

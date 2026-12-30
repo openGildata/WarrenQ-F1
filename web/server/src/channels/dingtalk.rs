@@ -2,6 +2,8 @@
 //!
 //! - `clientId/clientSecret 换 accessToken -> POST gateway/connections/open 取 endpoint+ticket -> WS 常驻`；
 //! - `SYSTEM ping 回 pong + EVENT 即时 ACK + CALLBACK(TOPIC_ROBOT) 回执并解析 data 跑 turn`；
+//!   注意 `gateway/connections/open` 的 `subscriptions` 是白名单，**必须**含
+//!   `CALLBACK + /v1.0/im/bot/messages/get`，否则钉钉不推机器人回调（收不到任何消息）；
 //! - 出站：单聊 `POST /v1.0/robot/oToMessages/batchSend`、群聊 `POST /v1.0/robot/groupMessages/send`，
 //!   `markdown` 优先（`sampleMarkdown`），失败降级 `sampleText`；超长按 4000 字符分片；
 //! - AI Card：创建/投放/流式/finish（`card/instances` + `card/streaming`），正文走 `send_texts` 时优先 AI Card，
@@ -17,6 +19,13 @@ pub const DINGTALK_OAPI: &str = "https://oapi.dingtalk.com";
 const GATEWAY_OPEN_URL: &str = "https://api.dingtalk.com/v1.0/gateway/connections/open";
 const ROBOT_TOPIC: &str = "/v1.0/im/bot/messages/get";
 const AI_CARD_TEMPLATE_ID: &str = "02fcf2f4-5e02-4a85-b672-46d1f715543e.schema";
+/// AI 卡 `flowStatus`：模板 `02fcf2f4` 只认数值串（`2`=INPUTING、`3`=FINISHED）。
+///
+/// `cardParamMap` 是 `Map<String, String>`，故写字符串 `"2"`/`"3"` 而非 JSON 数字；
+/// 写枚举名 `INPUTING`/`FINISH` 时客户端无匹配状态分支，卡片投递成功但渲染空白，
+/// 且已投放路径以 `CARD_DELIVERED` 禁止回退，用户端完全看不到。
+const CARD_FLOW_INPUTING: &str = "2";
+const CARD_FLOW_FINISHED: &str = "3";
 
 /// 出站分片上限（与飞书/微信 4000 对齐，按字符数）。
 pub const OUTBOUND_CHUNK_LIMIT: usize = 4000;
@@ -258,12 +267,7 @@ impl DingtalkService {
             .header("Accept", "application/json")
             .header("Content-Type", "application/json")
             .timeout(std::time::Duration::from_secs(15))
-            .json(&serde_json::json!({
-                "clientId": acc.client_id,
-                "clientSecret": secret,
-                "ua": "warrenq-f1",
-                "subscriptions": [{"type": "EVENT", "topic": "*"}],
-            }))
+            .json(&build_gateway_open_body(&acc.client_id, &secret))
             .send()
             .await
             .map_err(|e| format!("dingtalk gateway open network: {e}"))?;
@@ -530,13 +534,25 @@ impl DingtalkService {
             let body = deliver_res.text().await.unwrap_or_default();
             return Err(format!("dingtalk card deliver status={status}: {body}"));
         }
+        // HTTP 200 只代表请求被受理，**不等于送达**：真正的结果在 `result[]`
+        // （或 `result.deliverResults[]`）每项的 `success`。旧实现只看状态码，
+        // 把 `success:false`（典型 `spaces of card is empty`，缺 `spaceType` 时必现）
+        // 当成功 → `send_texts` 不回退普通消息 → 用户端什么都收不到，
+        // 钉钉定时推送同样走这张卡。这里必须判成失败且**不带** `CARD_DELIVERED`
+        // 前缀，调用方才会回退普通 markdown 真发。
+        let deliver_text = deliver_res.text().await.unwrap_or_default();
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&deliver_text) {
+            if let Some(err) = card_delivery_error(&v) {
+                return Err(err);
+            }
+        }
         // 卡片已投放成功：从这里开始的任何失败都**不能**再回退普通消息，
         // 否则用户会同时看到"空/半成品卡片"和一条普通消息（旧实现即如此）。
         let normalized = normalize_for_card(text);
         let inputing_body = serde_json::json!({
             "outTrackId": out_track_id,
             "cardData": {"cardParamMap": {
-                "flowStatus": "INPUTING",
+                "flowStatus": CARD_FLOW_INPUTING,
                 "msgContent": normalized,
                 "staticMsgContent": "",
                 "sys_full_json_obj": "{\"order\":[\"msgContent\"]}",
@@ -544,7 +560,7 @@ impl DingtalkService {
             }},
         });
         let instances_url = format!("{}/v1.0/card/instances", self.base_url);
-        let _ = self
+        let inputing_res = self
             .http
             .put(&instances_url)
             .header("x-acs-dingtalk-access-token", token.as_str())
@@ -554,6 +570,13 @@ impl DingtalkService {
             .send()
             .await
             .map_err(|e| format!("{CARD_DELIVERED}{e}"))?;
+        if !inputing_res.status().is_success() {
+            let status = inputing_res.status();
+            let body = inputing_res.text().await.unwrap_or_default();
+            tracing::warn!(
+                "dingtalk card INPUTING update status={status} track={out_track_id}: {body}"
+            );
+        }
         let stream_body = serde_json::json!({
             "outTrackId": out_track_id,
             "guid": format!("{}_{}", super::types::now_ms(), uuid::Uuid::new_v4().simple()),
@@ -585,14 +608,14 @@ impl DingtalkService {
         let finish_body = serde_json::json!({
             "outTrackId": out_track_id,
             "cardData": {"cardParamMap": {
-                "flowStatus": "FINISH",
+                "flowStatus": CARD_FLOW_FINISHED,
                 "msgContent": normalized,
                 "staticMsgContent": "",
                 "sys_full_json_obj": "{\"order\":[\"msgContent\"]}",
                 "config": "{\"autoLayout\":true}",
             }},
         });
-        let _ = self
+        let finish_res = self
             .http
             .put(&instances_url)
             .header("x-acs-dingtalk-access-token", token.as_str())
@@ -602,6 +625,13 @@ impl DingtalkService {
             .send()
             .await
             .map_err(|e| format!("{CARD_DELIVERED}card finish network: {e}"))?;
+        if !finish_res.status().is_success() {
+            let status = finish_res.status();
+            let body = finish_res.text().await.unwrap_or_default();
+            tracing::warn!(
+                "dingtalk card FINISH update status={status} track={out_track_id}: {body}"
+            );
+        }
         Ok(())
     }
 
@@ -832,23 +862,77 @@ fn build_card_deliver_body(
         DingtalkTarget::Group(conv) => serde_json::json!({
             "outTrackId": out_track_id,
             "openSpaceId": format!("dtv1.card//IM_GROUP.{conv}"),
+            // 官方 `imGroupOpenDeliverModel` 只有 robotCode/atUserIds/recipients/extension；
+            // 群 id 已写进 `openSpaceId`，多带的 `openConversationId` 属未定义字段。
             "imGroupOpenDeliverModel": {
                 "robotCode": robot_code,
-                "openConversationId": conv,
             },
         }),
         DingtalkTarget::User(users) => {
-            let first = users.first().map(|s| s.as_str()).unwrap_or("");
+            // 多用户：`dtv1.card//IM_ROBOT.u1;IM_ROBOT.u2`（官方同场域多 spaceId 用 `;` 连）。
+            let space_id = users
+                .iter()
+                .map(|u| format!("IM_ROBOT.{u}"))
+                .collect::<Vec<String>>()
+                .join(";");
             serde_json::json!({
                 "outTrackId": out_track_id,
-                "openSpaceId": format!("dtv1.card//IM_ROBOT.{first}"),
+                "openSpaceId": format!("dtv1.card//{space_id}"),
+                // `userIdType=1`：场域 id 按 staffId（userId）解释，与收信人同口径。
+                "userIdType": 1,
+                // 机器人单聊未设其他投放属性时**必须**给 `spaceType: "IM_ROBOT"`，
+                // 否则钉钉回 200 + `spaces of card is empty`（投放失败但状态码是成功）。
+                // 该对象官方也没有 `userIds` 字段（收信人在 `openSpaceId` 里）。
                 "imRobotOpenDeliverModel": {
+                    "spaceType": "IM_ROBOT",
                     "robotCode": robot_code,
-                    "userIds": users,
                 },
             })
         }
     }
+}
+
+/// 解析卡片投放响应，返回失败原因（`None` = 全部场域投放成功）。
+///
+/// 钉钉投放接口 HTTP 200 只表示请求被受理，真正的送达结果在
+/// `result[]` / `result.deliverResults[]` 的每项 `success` 上（典型失败
+/// `spaces of card is empty`）。旧实现只看 HTTP 状态码，把 `success:false`
+/// 当送达 → `send_texts` 不回退普通消息 → 用户端什么都收不到。
+pub fn card_delivery_error(v: &serde_json::Value) -> Option<String> {
+    if v.get("success").and_then(|s| s.as_bool()) == Some(false) {
+        let msg = v
+            .get("message")
+            .or_else(|| v.get("errorMsg"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("success=false");
+        return Some(format!("dingtalk card deliver rejected: {msg}"));
+    }
+    let lists = [
+        v.get("result").and_then(|r| r.as_array()),
+        v.get("result")
+            .and_then(|r| r.get("deliverResults"))
+            .and_then(|d| d.as_array()),
+        v.get("deliverResults").and_then(|d| d.as_array()),
+    ];
+    for list in lists.into_iter().flatten() {
+        for item in list {
+            if item.get("success").and_then(|s| s.as_bool()) == Some(false) {
+                let space = item
+                    .get("spaceId")
+                    .or_else(|| item.get("spaceType"))
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("");
+                let msg = item
+                    .get("errorMsg")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("deliver failed");
+                return Some(format!(
+                    "dingtalk card deliver failed (space={space}): {msg}"
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// 换行归一化（源 `normalizeForCard`：表格空行修复 + `\n` 转 `<br>` 由服务端渲染，此处保留原文仅做收尾）。
@@ -1121,6 +1205,25 @@ pub fn build_callback_response(message_id: &str) -> serde_json::Value {
     })
 }
 
+/// Stream 建连注册体（`POST /v1.0/gateway/connections/open`）。
+///
+/// `subscriptions` 是**白名单**：钉钉只推在 open 里注册过的 topic
+/// （官方协议 FAQ 原文「钉钉服务端只会推送 Stream Client 注册的 Topic」）。
+/// 只订 `EVENT *` 时机器人回调 `/v1.0/im/bot/messages/get` **永远不推** ——
+/// 表现为「渠道卡片显示已连接、发消息毫无反应、不建绑定、定时任务缺目标」。
+/// `ua` 按官方建议写 `name-sdk-lang/version`（只用于排障识别）。
+pub fn build_gateway_open_body(client_id: &str, client_secret: &str) -> serde_json::Value {
+    serde_json::json!({
+        "clientId": client_id,
+        "clientSecret": client_secret,
+        "ua": "warrenq-f1-web-server/0.1.0",
+        "subscriptions": [
+            {"type": "EVENT", "topic": "*"},
+            {"type": "CALLBACK", "topic": ROBOT_TOPIC},
+        ],
+    })
+}
+
 /// 去 `dingtalk:/dd:/ding:` 前缀（源 `stripProviderPrefix`）。
 fn strip_provider_prefix(raw: &str) -> String {
     let t = raw.trim();
@@ -1187,6 +1290,105 @@ pub fn split_text(text: &str, limit: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 回归：`subscriptions` 缺 CALLBACK 机器人 topic 时，钉钉根本不推机器人回调
+    /// → 收不到消息、不建绑定、渠道工作区列表没有该会话、定时任务取不到最近会话。
+    #[test]
+    fn gateway_open_body_subscribes_robot_callback() {
+        let body = build_gateway_open_body("cid_x", "sec_y");
+        assert_eq!(body["clientId"], "cid_x");
+        assert_eq!(body["clientSecret"], "sec_y");
+        let subs = body["subscriptions"]
+            .as_array()
+            .expect("subscriptions array");
+        assert!(
+            subs.iter()
+                .any(|s| s["type"] == "EVENT" && s["topic"] == "*"),
+            "缺 EVENT * 订阅"
+        );
+        assert!(
+            subs.iter()
+                .any(|s| s["type"] == "CALLBACK" && s["topic"] == ROBOT_TOPIC),
+            "缺 CALLBACK {ROBOT_TOPIC} 订阅（机器人回调不会推送）"
+        );
+    }
+
+    /// 回归：机器人单聊投放模型缺 `spaceType` 时钉钉回 200 +
+    /// `spaces of card is empty`，卡片根本没投出去。
+    #[test]
+    fn card_deliver_body_matches_official_shape() {
+        let user = DingtalkTarget::User(vec!["u1".to_string()]);
+        let body = build_card_deliver_body("track_1", &user, "robot_x");
+        assert_eq!(body["openSpaceId"], "dtv1.card//IM_ROBOT.u1");
+        assert_eq!(body["userIdType"], 1);
+        assert_eq!(body["imRobotOpenDeliverModel"]["spaceType"], "IM_ROBOT");
+        assert_eq!(body["imRobotOpenDeliverModel"]["robotCode"], "robot_x");
+        assert!(body["imRobotOpenDeliverModel"].get("userIds").is_none());
+
+        // 多用户：同场域多 spaceId 用 `;` 连。
+        let many = DingtalkTarget::User(vec!["u1".to_string(), "u2".to_string()]);
+        let body = build_card_deliver_body("track_2", &many, "robot_x");
+        assert_eq!(body["openSpaceId"], "dtv1.card//IM_ROBOT.u1;IM_ROBOT.u2");
+
+        let group = DingtalkTarget::Group("cidABC".to_string());
+        let body = build_card_deliver_body("track_3", &group, "robot_x");
+        assert_eq!(body["openSpaceId"], "dtv1.card//IM_GROUP.cidABC");
+        assert_eq!(body["imGroupOpenDeliverModel"]["robotCode"], "robot_x");
+        assert!(body["imGroupOpenDeliverModel"]
+            .get("openConversationId")
+            .is_none());
+    }
+
+    /// 回归：投放接口 HTTP 200 不等于送达，必须看 `success` 字段。
+    #[test]
+    fn card_delivery_error_reads_success_flags() {
+        // 官方 /instances/deliver 响应：result[] 每项 success。
+        let ok = serde_json::json!({
+            "success": true,
+            "result": [{"spaceType": "IM_ROBOT", "spaceId": "u1", "success": true,
+                        "carrierId": "abc", "errorMsg": ""}]
+        });
+        assert!(card_delivery_error(&ok).is_none());
+
+        let bad = serde_json::json!({
+            "success": true,
+            "result": [{"spaceType": "IM", "spaceId": "IM_ALL", "success": false,
+                        "errorMsg": "spaces of card is empty"}]
+        });
+        let err = card_delivery_error(&bad).expect("should fail");
+        assert!(err.contains("spaces of card is empty"), "{err}");
+        // 必须不带 CARD_DELIVERED 前缀：投放没成功 → 允许回退普通 markdown 真发。
+        assert!(!err.starts_with(CARD_DELIVERED));
+
+        // createAndDeliver 形状：result.deliverResults[]。
+        let bad2 = serde_json::json!({
+            "success": true,
+            "result": {"deliverResults": [{"spaceId": "u1", "success": false,
+                                           "errorMsg": "no permission"}],
+                       "outTrackId": "track"}
+        });
+        assert!(card_delivery_error(&bad2)
+            .expect("should fail")
+            .contains("no permission"));
+
+        // 顶层 success=false。
+        let bad3 = serde_json::json!({"success": false, "message": "param openSpaceIdInvalid"});
+        assert!(card_delivery_error(&bad3)
+            .expect("should fail")
+            .contains("param openSpaceIdInvalid"));
+        // 无 success 字段（老形状/空体）不拦，按成功处理。
+        assert!(card_delivery_error(&serde_json::json!({})).is_none());
+    }
+
+    /// 回归：模板 `02fcf2f4` 的 `flowStatus` 只认数值串 `"2"`/`"3"`。
+    ///
+    /// 写枚举名 `INPUTING`/`FINISH` 时客户端无匹配状态分支，投放成功但渲染空白卡，
+    /// 且已投放路径禁止回退普通消息，用户端完全看不到（短文本亦然）。
+    #[test]
+    fn card_flow_status_uses_numeric_string() {
+        assert_eq!(CARD_FLOW_INPUTING, "2");
+        assert_eq!(CARD_FLOW_FINISHED, "3");
+    }
 
     #[test]
     fn resolve_user_and_group() {

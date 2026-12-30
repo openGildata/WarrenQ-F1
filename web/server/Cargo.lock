@@ -293,7 +293,7 @@ dependencies = [
 
 [[package]]
 name = "codex-web-server"
-version = "0.1.0"
+version = "1.1.15"
 dependencies = [
  "async-stream",
  "aws-lc-rs",

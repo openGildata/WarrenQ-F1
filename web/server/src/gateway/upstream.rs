@@ -6,8 +6,8 @@
 //! - `request` 只认自己的 `{id, result|error}`，期间收到的通知/反向请求按需处理；
 //! - 反向审批请求（`{id, method}`）默认回 JSON-RPC error：非交互场景不能猜 `decision` 形状。
 //!
-//! 与 cron/channels 的差异：本模块 `notify` 与超时可配，且额外提供 `wait_for_turn`
-//! 返回整轮 `turn`（可直接抽 `agentMessage`），避免调用方各自重复解析。
+//! 与 cron/channels 的差异：本模块 `notify` 与超时可配（cron/channels 各有带审批语义的
+//! 私有连接实现，不共用本模块；标题生成已改为直连模型，只借这里做两次元信息 RPC）。
 
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -78,7 +78,7 @@ impl UpstreamConn {
 
     /// 发请求并等本 id 的 `{id, result|error}`。
     ///
-    /// 期间收到的通知一律丢弃（调用方若需等待特定通知，用 [`Self::wait_for_turn`]）；
+    /// 期间收到的通知一律丢弃；
     /// 反向审批请求直接回 error（非交互）。
     pub async fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.next_id;
@@ -116,55 +116,6 @@ impl UpstreamConn {
         }
     }
 
-    /// 等 `turn/completed`，返回该轮的 `turn` 全量（含 `items`）。
-    ///
-    /// `turn_id` 传空串表示接受该 thread 的任意 turn 完成（启动早期通知尚未带 turn id 时用）。
-    pub async fn wait_for_turn(
-        &mut self,
-        thread_id: &str,
-        turn_id: &str,
-        timeout: Duration,
-    ) -> Result<Value, String> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let msg = tokio::time::timeout_at(deadline, self.stream.next())
-                .await
-                .map_err(|_| "wait turn/completed timed out".to_string())?;
-            let Some(msg) = msg else {
-                return Err("upstream closed while waiting turn".to_string());
-            };
-            let msg = msg.map_err(|e| format!("upstream recv: {e}"))?;
-            let text = match msg {
-                tokio_tungstenite::tungstenite::Message::Text(t) => t.to_string(),
-                tokio_tungstenite::tungstenite::Message::Close(_) => {
-                    return Err("upstream closed while waiting turn".to_string());
-                }
-                _ => continue,
-            };
-            let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            if is_server_request(&v) {
-                self.deny_server_request(&v).await;
-                continue;
-            }
-            if v.get("method").and_then(Value::as_str) != Some("turn/completed") {
-                continue;
-            }
-            let params = v.get("params").cloned().unwrap_or(Value::Null);
-            let got_thread = params
-                .get("threadId")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if got_thread != thread_id {
-                continue;
-            }
-            let turn = params.get("turn").cloned().unwrap_or(Value::Null);
-            let got_turn = turn.get("id").and_then(Value::as_str).unwrap_or_default();
-            if turn_id.is_empty() || got_turn == turn_id {
-                return Ok(turn);
-            }
-        }
-    }
-
     async fn deny_server_request(&mut self, v: &Value) {
         let rid = v.get("id").cloned().unwrap_or(Value::Null);
         let _ = self
@@ -187,18 +138,4 @@ impl UpstreamConn {
 /// 上游反向请求（同时带 `id` 与 `method`）：审批/用户输入等，非交互场景一律拒绝。
 pub fn is_server_request(v: &Value) -> bool {
     v.get("id").is_some() && v.get("method").is_some()
-}
-
-/// 从 `turn.items[]` 里抽最后一条 `agentMessage.text`（结构化输出的载体）。
-pub fn extract_agent_text(turn: &Value) -> Option<String> {
-    let items = turn.get("items").and_then(Value::as_array)?;
-    let mut out = None;
-    for item in items {
-        if item.get("type").and_then(Value::as_str) == Some("agentMessage") {
-            if let Some(text) = item.get("text").and_then(Value::as_str) {
-                out = Some(text.to_string());
-            }
-        }
-    }
-    out
 }

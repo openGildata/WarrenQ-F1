@@ -22,6 +22,7 @@ pub mod channels;
 pub mod config;
 pub mod cron;
 pub(crate) mod cron_artifacts;
+pub mod documents;
 pub mod experts;
 pub mod feedback;
 pub mod file_proxy;

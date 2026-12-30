@@ -514,12 +514,7 @@ pub async fn set_email_config(
         None | Some(serde_json::Value::Null) => 587,
         Some(v) => match v.as_u64() {
             Some(n) if (1..=65535).contains(&n) => n as u16,
-            _ => {
-                return err(
-                    StatusCode::BAD_REQUEST,
-                    "port 必须是 1-65535 的整数",
-                )
-            }
+            _ => return err(StatusCode::BAD_REQUEST, "port 必须是 1-65535 的整数"),
         },
     };
     let secure = body

@@ -22,7 +22,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::handlers::{cron_artifacts::delivery_files, thread_title::TitleGenerator};
+use crate::handlers::{
+    cron_artifacts::delivery_files,
+    thread_title::{TitleGenerator, TitleTrackingContext},
+};
 use crate::infra::model_provider::{
     is_stale_thread_error, is_stale_thread_provider, resolve_model_ref, ModelRef,
 };
@@ -214,7 +217,7 @@ async fn run_payload(
         session.turn_id = Some(turn_id.to_string());
         approval_turn.set_turn_id(turn_id);
         if thread.needs_title {
-            spawn_title_generation(ctx, &thread, text);
+            spawn_title_generation(ctx, &thread, text, turn_id);
         }
         let wait = resolve_timeout_ms(job)
             .map(Duration::from_millis)
@@ -811,12 +814,17 @@ async fn save_session_binding(
         .ok_or_else(|| format!("cron job {} not found", job.id))
 }
 
-fn spawn_title_generation(ctx: &ExecutorContext, thread: &JobThread, text: &str) {
+fn spawn_title_generation(ctx: &ExecutorContext, thread: &JobThread, text: &str, turn_id: &str) {
     let titles = Arc::clone(&ctx.titles);
     let upstream_ws = ctx.upstream_ws.clone();
     let thread_id = thread.id.clone();
     let model = thread.model.clone();
     let first_prompt = thread.created.then(|| text.to_string());
+    // 追踪头对齐：本轮 turn id + cron 标记（与主对话 `x-question-id`/`x-chat-type` 同源）。
+    let tracking = TitleTrackingContext {
+        turn_id: Some(turn_id.to_string()),
+        cron: true,
+    };
     tokio::spawn(async move {
         if let Err(err) = titles
             .generate(
@@ -825,6 +833,7 @@ fn spawn_title_generation(ctx: &ExecutorContext, thread: &JobThread, text: &str)
                 first_prompt.as_deref(),
                 0,
                 Some(&model),
+                tracking,
             )
             .await
         {
