@@ -412,7 +412,7 @@ def add_slide_to_package(
     package: Path, source: str, after: str | None = None, output: Path | None = None
 ) -> str:
     out = output or package
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         tmp_path = Path(tmp)
         with zipfile.ZipFile(package) as zf:
             safe_extract(zf, tmp_path)

@@ -75,7 +75,7 @@ def main():
     try:
         slide_info = get_slide_info(input_path)
 
-        with tempfile.TemporaryDirectory() as temp_dir:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_dir:
             temp_path = Path(temp_dir)
             visible_images = convert_to_images(input_path, temp_path)
 
@@ -188,27 +188,39 @@ def create_hidden_placeholder(size: tuple[int, int]) -> Image.Image:
 def convert_to_images(pptx_path: Path, temp_dir: Path) -> list[Path]:
     pdf_path = temp_dir / f"{pptx_path.stem}.pdf"
 
-    result = run_soffice(
-        ["--headless", "--convert-to", "pdf", "--outdir", str(temp_dir), str(pptx_path)],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = run_soffice(
+            ["--headless", "--convert-to", "pdf", "--outdir", str(temp_dir), str(pptx_path)],
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError:
+        raise RuntimeError(
+            "LibreOffice (soffice) not found on PATH or in the standard "
+            "Windows install location (Program Files\\LibreOffice\\program); "
+            "install LibreOffice or run structural validation instead"
+        ) from None
     if result.returncode != 0 or not pdf_path.exists():
         detail = (result.stderr or result.stdout or "").strip()
         raise RuntimeError(f"PDF conversion failed: {detail}" if detail else "PDF conversion failed")
 
-    result = subprocess.run(
-        [
-            "pdftoppm",
-            "-jpeg",
-            "-r",
-            str(CONVERSION_DPI),
-            str(pdf_path),
-            str(temp_dir / "slide"),
-        ],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = subprocess.run(
+            [
+                "pdftoppm",
+                "-jpeg",
+                "-r",
+                str(CONVERSION_DPI),
+                str(pdf_path),
+                str(temp_dir / "slide"),
+            ],
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError:
+        raise RuntimeError(
+            "Poppler (pdftoppm) not found on PATH; install Poppler or run structural validation instead"
+        ) from None
     if result.returncode != 0:
         raise RuntimeError("Image conversion failed")
 

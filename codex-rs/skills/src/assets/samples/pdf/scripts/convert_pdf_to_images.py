@@ -1,12 +1,27 @@
 import os
 import sys
 
-from pdf2image import convert_from_path
+convert_from_path = None
+
+
+def _import_pdf2image():
+    global convert_from_path
+    if convert_from_path is None:
+        try:
+            from pdf2image import convert_from_path as _convert_from_path
+        except ImportError as exc:
+            raise SystemExit(
+                "pdf2image is required but not installed. Install it with: "
+                "python -m pip install pdf2image (Poppler's pdftoppm must also be on PATH)"
+            ) from exc
+        convert_from_path = _convert_from_path
+    return convert_from_path
 
 
 
 
 def convert(pdf_path, output_dir, max_dim=1000):
+    _import_pdf2image()
     images = convert_from_path(pdf_path, dpi=200)
 
     for i, image in enumerate(images):
@@ -25,6 +40,9 @@ def convert(pdf_path, output_dir, max_dim=1000):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] in ("-h", "--help"):
+        print("Usage: convert_pdf_to_images.py [input pdf] [output directory]")
+        sys.exit(0)
     if len(sys.argv) != 3:
         print("Usage: convert_pdf_to_images.py [input pdf] [output directory]")
         sys.exit(1)

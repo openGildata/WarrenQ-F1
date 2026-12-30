@@ -258,7 +258,7 @@ HTML 生成完毕后，**必须**主动询问用户：
 
 ### 3.2 创建 Cron Job
 
-参考 `references/cron-setup-guide.md`，用 `cron` 工具创建 job：
+参考 `references/cron-setup-guide.md`，用 MCP `cron_create` 工具创建 job（没有 shell 里的 `cron` CLI，不要执行 `cron run/list/...`；多工作区不确定 `cwd` 时先调 `cron_workspaces` 确认）：
 
 - `schedule.kind` = `"cron"`
 - `sessionTarget` = `"isolated"`
@@ -270,7 +270,7 @@ HTML 生成完毕后，**必须**主动询问用户：
 
 ### 3.3 首次手动触发验证
 
-用 `cron run <jobId>` 手动触发一次，验证通过後再交予自动调度。
+用 MCP `cron_run_now`（`{"id": "<jobId>"}`）手动触发一次，验证通过後再交予自动调度。
 
 ---
 

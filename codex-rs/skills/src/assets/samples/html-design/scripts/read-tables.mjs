@@ -18,14 +18,18 @@ export function readTables(bytes, encoding = 'utf-8') {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
-  const encodingAt = args.indexOf('--encoding');
-  const tableAt = args.indexOf('--table');
-  try {
-    const tables = readTables(readFileSync(args[0]), encodingAt < 0 ? 'utf-8' : args[encodingAt + 1]);
-    if (tableAt >= 0) {
-      const index = Number(args[tableAt + 1]);
-      if (!Number.isInteger(index) || !tables[index]) throw new Error('Unknown table index');
-      console.log(JSON.stringify(tables[index]));
-    } else console.log(JSON.stringify(tables.map(({ rows, ...table }) => ({ ...table, rowCount: rows.length, sample: rows.slice(0, 1) })), null, 2));
-  } catch (error) { console.error(error.message); process.exitCode = 1; }
+  if (args[0] === '-h' || args[0] === '--help') {
+    console.log('Usage: node read-tables.mjs file.md [--table N] [--encoding ENC]');
+  } else {
+    const encodingAt = args.indexOf('--encoding');
+    const tableAt = args.indexOf('--table');
+    try {
+      const tables = readTables(readFileSync(args[0]), encodingAt < 0 ? 'utf-8' : args[encodingAt + 1]);
+      if (tableAt >= 0) {
+        const index = Number(args[tableAt + 1]);
+        if (!Number.isInteger(index) || !tables[index]) throw new Error('Unknown table index');
+        console.log(JSON.stringify(tables[index]));
+      } else console.log(JSON.stringify(tables.map(({ rows, ...table }) => ({ ...table, rowCount: rows.length, sample: rows.slice(0, 1) })), null, 2));
+    } catch (error) { console.error(error.message); process.exitCode = 1; }
+  }
 }

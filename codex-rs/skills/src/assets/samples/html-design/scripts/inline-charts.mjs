@@ -3,6 +3,10 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validate } from './validate.mjs';
 
+if (process.argv[2] === '-h' || process.argv[2] === '--help') {
+  console.log('Usage: node inline-charts.mjs input.html [output.html] [--delivery single-file|bundle|web]');
+  process.exit(0);
+}
 const args = process.argv.slice(2);
 const modeIndex = args.indexOf('--delivery');
 let delivery = 'single-file';

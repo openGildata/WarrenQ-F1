@@ -457,6 +457,50 @@ class DOCXSchemaValidator(BaseSchemaValidator):
     def repair(self) -> int:
         repairs = super().repair()
         repairs += self.repair_durableId()
+        repairs += self.repair_zoom_percent()
+        return repairs
+
+    def repair_zoom_percent(self) -> int:
+        # CT_Zoom requires w:percent (wml.xsd), but python-docx's default
+        # template emits `<w:zoom w:val="bestFit"/>` without it. Word
+        # tolerates the omission; the XSD validator does not. Backfill
+        # the default (100) rather than relaxing the vendored schema.
+        repairs = 0
+
+        for xml_file in self.xml_files:
+            try:
+                content = xml_file.read_text(encoding="utf-8")
+                dom = defusedxml.minidom.parseString(content)
+                pending = []
+
+                for elem in dom.getElementsByTagName("*"):
+                    if elem.localName != "zoom":
+                        continue
+                    if elem.namespaceURI not in (None, self.WORD_2006_NAMESPACE):
+                        continue
+                    attr_names = (
+                        [attr.name for attr in elem.attributes.values()]
+                        if elem.attributes
+                        else []
+                    )
+                    if any(
+                        name.rsplit(":", 1)[-1] == "percent" for name in attr_names
+                    ):
+                        continue
+                    elem.setAttribute("w:percent", "100")
+                    pending.append(
+                        f'  Repaired: {xml_file.name}: added w:percent="100" to w:zoom'
+                    )
+
+                if pending:
+                    xml_file.write_bytes(dom.toxml(encoding="UTF-8"))
+                    for message in pending:
+                        print(message)
+                    repairs += len(pending)
+
+            except Exception:
+                pass
+
         return repairs
 
     def repair_durableId(self) -> int:

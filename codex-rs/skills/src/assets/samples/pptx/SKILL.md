@@ -30,7 +30,7 @@ Paths are relative to this skill's directory. Everything else is plain Python, `
 
 ## Creating with pptxgenjs — gotchas
 
-`pptxgenjs` is preinstalled — do not run `npm install` first; write the script and `require('pptxgenjs')` directly. Only if that require fails: `npm install pptxgenjs`. The model knows the API; these are the footguns:
+`pptxgenjs` (npm) is **not** bundled with this skill — do not assume it is preinstalled. Probe first: `node -e "require('pptxgenjs')"`. Only if that fails, install it into this skill's directory (never into the user's workspace), then load it from there — e.g. run the install with the skill directory as cwd (`npm install pptxgenjs`) and in your script `require('<this skill's directory>/node_modules/pptxgenjs')`, or set `NODE_PATH` to `<this skill's directory>/node_modules` before running node. The model knows the API; these are the footguns:
 
 - **Set `pres.layout` before adding slides.** The default canvas is `LAYOUT_16x9` = **10" × 5.625"**, not 13.3" wide. Coordinates past the edge are written, not clamped — the shape just isn't on the slide. (`LAYOUT_WIDE` is 13.3" × 7.5".)
 - **Hex colors: never `#`, never 8 digits.** `color: "FF0000"`. Both `"#FF0000"` and alpha baked into the hex (`"00000020"`) **corrupt the file**. For translucency: `transparency: 0-100` on fills and images, `opacity: 0.0-1.0` on shadows — each is silently ignored on the other.
@@ -50,7 +50,7 @@ Paths are relative to this skill's directory. Everything else is plain Python, `
 - **A combo series using `secondaryValAxis`/`secondaryCatAxis` needs both `valAxes` and `catAxes` on the chart options, two entries each.** Without them pptxgenjs writes axis *ids* it never declares, and PowerPoint **discards that chart** and reports the file as corrupt. Supplying only `valAxes` is not enough.
 - **After `writeFile()`, run `python scripts/office/validate.py deck.pptx`.** It reports many of the chart and slide-XML faults PowerPoint refuses or repairs, the two above among them, and names the fix for each. Fix them in your generator, not by hand-editing the packed XML.
 - **Never reorder the children of `<p:presentation>`.** pptxgenjs writes `<p:notesMasterIdLst>` right after `<p:sldIdLst>` and points both masters at one theme part. PowerPoint reads that happily — move the element and the same deck becomes unopenable.
-- **Icons:** render `react-icons` to SVG (`ReactDOMServer.renderToStaticMarkup`), rasterize with `sharp` at ≥256px, and insert via `addImage({ data: "image/png;base64," + buf.toString("base64") })` — the `image/png;base64,` prefix is required (`react-icons`, `react`, `react-dom`, and `sharp` are preinstalled — `npm install react-icons react react-dom sharp` only if a require fails).
+- **Icons:** render `react-icons` to SVG (`ReactDOMServer.renderToStaticMarkup`), rasterize with `sharp` at ≥256px, and insert via `addImage({ data: "image/png;base64," + buf.toString("base64") })` — the `image/png;base64,` prefix is required (`react-icons`, `react`, `react-dom`, and `sharp` are not bundled either — probe each with `require(...)` and install only the missing ones into this skill's directory, as with `pptxgenjs` above; never into the user's workspace).
 - **`defineSlideMaster()` creates a slide *layout*, not a master** — one `slideLayoutN.xml` per call, under a single master you cannot change. Call them layouts when talking to the user.
 - **`pres.company` and a `defineSlideMaster()` `title` are written into the XML unescaped** — an `&` in either (`"Harrow & Sons"`) leaves `docProps/app.xml` or the layout unparseable, and `validate.py` fails. Write `&amp;` there, and in the matching `masterName`. `title`, `subject`, `author`, section titles, `objectName`, notes and slide text are escaped for you.
 
@@ -71,12 +71,12 @@ A deck built on a theme, layouts, placeholders and sections can be restyled in o
 Pick layouts first: `python scripts/thumbnail.py template.pptx template-thumbs` writes a labeled grid of every slide and prints the file(s) it created — `template-thumbs.jpg`, split into `template-thumbs-N.jpg` past 12 slides. **Always pass that second argument, named after the deck.** It defaults to `thumbnails`, so two decks thumbnailed in one directory silently overwrite each other's grids — the first deck's are simply gone (template analysis only — visual QA needs the full-resolution renders from [Converting to Images](#converting-to-images); it only accepts `.pptx`, so copy a `.potx` to a `.pptx` name first). Use it with `slide_text.py` to map each content section onto a template slide, and vary the layouts — don't put every section on the same title-and-bullets slide.
 
 ```bash
-python3 -c "import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall('unpacked')" deck.pptx
+python -c "import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall('unpacked')" deck.pptx
 python scripts/add_slide.py unpacked/ slide2.xml --after slide2.xml   # duplicate a slide (or slideLayoutN.xml); prints the new slide's path
 # reorder / delete slides = edit <p:sldIdLst> in ppt/presentation.xml
 python scripts/clean.py unpacked/                                     # after deletions: removes orphaned slides, media, rels
 # edit slide content in ppt/slides/slideN.xml
-(cd unpacked && rm -f ../out.pptx && zip -XrDy ../out.pptx .)         # zip from INSIDE the dir; rm first or deleted parts survive
+python -c "import pathlib,zipfile; src=pathlib.Path('unpacked'); out=pathlib.Path('out.pptx'); out.unlink(missing_ok=True); z=zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED); [z.write(p, p.relative_to(src).as_posix()) for p in sorted(src.rglob('*')) if p.is_file()]; z.close()"   # re-pack the unpacked files only; deleting out.pptx first matters or deleted parts survive. Works identically in pwsh and bash
 python scripts/office/validate.py out.pptx --original deck.pptx
 ```
 
@@ -262,10 +262,23 @@ pdftoppm -jpeg -r 150 output.pdf slide
 ls -1 "$PWD"/slide-*.jpg
 ```
 
-**Pass the absolute paths printed above directly to the view tool.** The `rm` clears stale images from prior runs. `pdftoppm` zero-pads based on page count: `slide-1.jpg` for decks under 10 pages, `slide-01.jpg` for 10-99, `slide-001.jpg` for 100+.
+```powershell
+python scripts\office\soffice.py --headless --convert-to pdf output.pptx
+Remove-Item slide-*.jpg -ErrorAction SilentlyContinue
+pdftoppm -jpeg -r 150 output.pdf slide
+Get-ChildItem slide-*.jpg | ForEach-Object { $_.FullName }
+```
+
+**Pass the absolute paths printed above directly to the view tool.** Removing the old images first clears stale images from prior runs. `pdftoppm` zero-pads based on page count: `slide-1.jpg` for decks under 10 pages, `slide-01.jpg` for 10-99, `slide-001.jpg` for 100+.
 
 **After fixes, rerun all four commands above** — the PDF must be regenerated from the edited `.pptx` before `pdftoppm` can reflect your changes.
 
+**On Windows without LibreOffice or Poppler** (the common case on clean user machines; `soffice` may exist under `Program Files\LibreOffice\program\` even when not on PATH — `scripts/office/soffice.py` probes those locations first): do not skip verification and do not claim you looked at rendered slides. Note `scripts/thumbnail.py` also needs LibreOffice and is unavailable in this case. Fall back to structural verification instead:
+
+1. `python scripts/slide_text.py output.pptx` — read back every slide's text, tables and notes to confirm the content landed where intended.
+2. `python scripts/office/validate.py output.pptx` — schema and package checks; fix anything it reports.
+3. State plainly in your reply that visual rendering was unavailable on this machine and verification was structural only.
+
 ## Dependencies
 
-`pptxgenjs` (npm, preinstalled — install only if `require('pptxgenjs')` fails) · `python-pptx`, `Pillow`, `defusedxml`, `lxml` (pip — slide_text, thumbnail, clean, validate) · LibreOffice (`soffice`, auto-configured for sandboxed environments via `scripts/office/soffice.py`) · `pdftoppm` (Poppler)
+`pptxgenjs` (npm — not bundled: probe with `node -e "require('pptxgenjs')"`, install into this skill's directory only if it fails, never into the user's workspace; same for the icon stack `react-icons`/`react`/`react-dom`/`sharp`) · `python-pptx`, `Pillow`, `defusedxml`, `lxml` (pip — slide_text, thumbnail, clean, validate; install only if an import fails) · LibreOffice (`soffice`, optional — visual QA and `thumbnail.py` only; probed on PATH and in the standard Windows install location via `scripts/office/soffice.py`) · `pdftoppm` (Poppler, optional — visual QA only)

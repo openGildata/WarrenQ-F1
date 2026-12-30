@@ -14,10 +14,26 @@ Usage: python extract_form_structure.py <input.pdf> <output.json>
 
 import json
 import sys
-import pdfplumber
+
+pdfplumber = None
+
+
+def _import_pdfplumber():
+    global pdfplumber
+    if pdfplumber is None:
+        try:
+            import pdfplumber as _pdfplumber
+        except ImportError as exc:
+            raise SystemExit(
+                "pdfplumber is required but not installed. Install it with: "
+                "python -m pip install pdfplumber"
+            ) from exc
+        pdfplumber = _pdfplumber
+    return pdfplumber
 
 
 def extract_form_structure(pdf_path):
+    _import_pdfplumber()
     structure = {
         "pages": [],
         "labels": [],
@@ -89,6 +105,9 @@ def extract_form_structure(pdf_path):
 
 
 def main():
+    if len(sys.argv) == 2 and sys.argv[1] in ("-h", "--help"):
+        print("Usage: extract_form_structure.py <input.pdf> <output.json>")
+        return
     if len(sys.argv) != 3:
         print("Usage: extract_form_structure.py <input.pdf> <output.json>")
         sys.exit(1)

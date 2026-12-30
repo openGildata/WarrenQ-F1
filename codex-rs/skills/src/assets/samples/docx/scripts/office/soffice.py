@@ -40,6 +40,41 @@ def get_soffice_env() -> dict:
     return env
 
 
+def find_soffice() -> str:
+    """Return the soffice executable (name or path) to run.
+
+    PATH is probed first. On Windows, LibreOffice commonly installs to
+    ``%ProgramFiles%\\LibreOffice\\program\\soffice.exe`` without putting
+    that directory on PATH, so probe the standard install locations
+    before falling back to the bare name (which lets subprocess raise
+    FileNotFoundError when LibreOffice is truly absent).
+    """
+    found = shutil.which("soffice")
+    if found:
+        return found
+    if os.name == "nt":
+        roots = [
+            os.environ.get("ProgramFiles"),
+            os.environ.get("ProgramW643"),
+            os.environ.get("ProgramFiles(x86)"),
+            os.environ.get("LOCALAPPDATA"),
+        ]
+        for root in roots:
+            if not root:
+                continue
+            for rel in (
+                Path("LibreOffice") / "program" / "soffice.exe",
+                Path("Programs") / "LibreOffice" / "program" / "soffice.exe",
+            ):
+                candidate = Path(root) / rel
+                if candidate.is_file():
+                    return str(candidate)
+    app_candidate = Path("/Applications/LibreOffice.app/Contents/MacOS/soffice")
+    if app_candidate.is_file():
+        return str(app_candidate)
+    return "soffice"
+
+
 def run_soffice(args: Iterable[str], **kwargs) -> subprocess.CompletedProcess:
     args = list(args)
     with contextlib.ExitStack() as stack:
@@ -53,7 +88,7 @@ def run_soffice(args: Iterable[str], **kwargs) -> subprocess.CompletedProcess:
                 tempfile.TemporaryDirectory(prefix="lo_input_", ignore_cleanup_errors=True)
             ))
             args = [_without_outside_links(str(a), copies / str(i)) for i, a in enumerate(args)]
-        return subprocess.run(["soffice"] + args, env=get_soffice_env(), **kwargs)
+        return subprocess.run([find_soffice()] + args, env=get_soffice_env(), **kwargs)
 
 
 
@@ -135,11 +170,17 @@ def _without_outside_links(arg: str, folder: Path) -> str:
 
 
 def _needs_shim() -> bool:
+    # The shim is a POSIX LD_PRELOAD hack; on Windows there is no AF_UNIX in
+    # the socket module at all (AttributeError, not OSError) and nothing to
+    # preload. Probe only where AF_UNIX exists, and treat a missing attribute
+    # the same as "no shim needed" instead of crashing before soffice runs.
+    if os.name == "nt" or not hasattr(socket, "AF_UNIX"):
+        return False
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.close()
         return False
-    except OSError:
+    except (OSError, AttributeError):
         return True
 
 
@@ -272,5 +313,14 @@ int close(int fd) {
 
 if __name__ == "__main__":
     import sys
-    result = run_soffice(sys.argv[1:])
+    try:
+        result = run_soffice(sys.argv[1:])
+    except FileNotFoundError:
+        print(
+            "Error: LibreOffice (soffice) not found on PATH or in the standard "
+            "Windows install location (Program Files\\LibreOffice\\program); "
+            "install LibreOffice or run structural validation instead",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     sys.exit(result.returncode)

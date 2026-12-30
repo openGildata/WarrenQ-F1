@@ -62,9 +62,12 @@ export function validate(source, { delivery = 'single-file' } = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const [file, ...flags] = process.argv.slice(2);
-    if (!file || flags.length && (flags.length !== 2 || flags[0] !== '--delivery' || !['single-file', 'bundle', 'web'].includes(flags[1]))) throw new Error('Usage: node validate.mjs file.html [--delivery single-file|bundle|web]');
-    const result = validate(readFileSync(file, 'utf8'), { delivery: flags[1] || 'single-file' });
-    console.log(JSON.stringify(result, null, 2));
-    process.exitCode = result.ok ? 0 : 1;
+    if (file === '-h' || file === '--help') console.log('Usage: node validate.mjs file.html [--delivery single-file|bundle|web]');
+    else if (!file || flags.length && (flags.length !== 2 || flags[0] !== '--delivery' || !['single-file', 'bundle', 'web'].includes(flags[1]))) throw new Error('Usage: node validate.mjs file.html [--delivery single-file|bundle|web]');
+    else {
+      const result = validate(readFileSync(file, 'utf8'), { delivery: flags[1] || 'single-file' });
+      console.log(JSON.stringify(result, null, 2));
+      process.exitCode = result.ok ? 0 : 1;
+    }
   } catch (error) { console.error(error.message); process.exitCode = 2; }
 }

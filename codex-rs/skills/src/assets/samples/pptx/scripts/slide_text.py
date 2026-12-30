@@ -105,6 +105,9 @@ def slide_text(slide, number: int) -> str:
 
 
 def main() -> None:
+    if len(sys.argv) == 2 and sys.argv[1] in ("-h", "--help"):
+        print("Usage: python slide_text.py deck.pptx")
+        return
     if len(sys.argv) != 2:
         sys.exit("Usage: python slide_text.py deck.pptx")
     path = sys.argv[1]
