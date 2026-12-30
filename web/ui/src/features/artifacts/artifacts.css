@@ -1,0 +1,162 @@
+/* 产物栏使用工作台现有的浅色背景、边线和交互色。 */
+.app-body:has(> .artifact-panel) { flex-direction: row; position: relative; }
+.app-body:has(> .artifact-panel) > .home-shell { min-width: 0; }
+.app-body:has(> .artifact-panel--full) > .home-shell { visibility: hidden; }
+.artifact-panel {
+  --line: #e6e8eb;
+  --accent: #0080ff;
+  --selected: #d6ebff;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  position: relative;
+  background: white;
+  border-left: 1px solid var(--line);
+  color: #1e1f1f;
+  font-size: 14px;
+  line-height: 20px;
+  container-type: inline-size;
+}
+.artifact-panel--full {
+  position: absolute;
+  inset: 0;
+  width: 100% !important;
+  z-index: 30;
+  border-left: none;
+}
+.artifact-panel button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.artifact-panel button:disabled { opacity: .65; cursor: default; }
+.artifact-panel button:focus-visible, .artifact-grip:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.artifact-panel button:not(:disabled):hover { background: #f0f2f5; }
+.artifact-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  z-index: 4;
+  width: 5px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.artifact-grip:hover, .artifact-grip:active { background: #b3d9ff; }
+.artifact-header, .artifact-toolbar {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  flex-shrink: 0;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+}
+.artifact-header { justify-content: space-between; }
+.artifact-panel .artifact-all { width: 100px; height: 28px; gap: 5px; }
+.artifact-all[aria-expanded="true"] { color: var(--accent); background: #f0f6ff; }
+.artifact-actions, .artifact-edit-actions { display: flex; gap: 10px; align-items: center; }
+.artifact-action { width: 28px; height: 28px; flex: none; }
+.artifact-popup { position: relative; }
+.artifact-menu {
+  width: min(304px, calc(100cqw - 20px));
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 3;
+  padding: 5px;
+  background: white;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 12%);
+}
+.artifact-menu--tabs { right: 10px; left: auto; top: 37px; }
+.artifact-menu-list { max-height: min(364px, 60vh); overflow: auto; scrollbar-width: thin; }
+.artifact-menu-title { display: flex; justify-content: space-between; align-items: center; padding: 5px 8px 8px; }
+.artifact-menu-title button, .artifact-notice button { color: var(--accent); }
+.artifact-menu-row, .artifact-tab {
+  display: flex;
+  align-items: center;
+  height: 28px;
+  min-width: 0;
+  border-radius: 4px;
+}
+.artifact-menu-row:hover, .artifact-tab:hover, .artifact-tab[data-active="true"] { background: var(--selected); }
+.artifact-panel .artifact-item {
+  justify-content: flex-start;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding-left: 8px;
+}
+.artifact-panel .artifact-item:not(:disabled):hover { background: transparent; }
+.artifact-panel [data-active="true"] .artifact-item { color: var(--accent); font-weight: 600; }
+.artifact-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.artifact-icon, .artifact-icon svg { display: block; width: 16px; height: 16px; flex: none; }
+.artifact-menu-row .artifact-action { visibility: hidden; }
+.artifact-menu-row:hover .artifact-action, .artifact-menu-row:focus-within .artifact-action { visibility: visible; }
+.artifact-toolbar { position: relative; padding-left: 8px; }
+.artifact-tabs { display: flex; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.artifact-tabs::-webkit-scrollbar { height: 0; }
+.artifact-tab { flex: 0 0 min(160px, 100%); height: 32px; }
+.artifact-tab .artifact-action svg { width: 14px; height: 14px; }
+.artifact-overflow { position: static; flex: 0 0 32px; text-align: center; }
+.artifact-edit-actions { flex: none; margin-left: 8px; gap: 6px; }
+.artifact-edit-actions button { width: 48px; height: 26px; }
+.artifact-edit-actions .artifact-edit { color: var(--accent); border: 1px solid currentColor; }
+.artifact-edit-actions .artifact-save { color: white; background: var(--accent); }
+.artifact-panel .artifact-save:not(:disabled):hover { background: #0073e6; }
+.artifact-dirty { color: #74777a; font-size: 12px; margin-right: 4px; }
+@container (max-width: 413px) {
+  .artifact-dirty { font-size: 0; margin-right: 0; }
+  .artifact-dirty::before { content: ""; display: inline-block; width: 6px; height: 6px; background: var(--accent); border-radius: 50%; }
+}
+.artifact-notice { display: flex; align-items: center; gap: 8px; padding: 7px 12px; background: #eef6ff; overflow-wrap: anywhere; }
+.artifact-notice.is-error { background: #fff4ef; color: #a43d18; }
+.artifact-notice button { flex: none; }
+.artifact-content { flex: 1; position: relative; min-height: 0; overflow: hidden; }
+.artifact-content iframe, .artifact-shield { display: block; position: absolute; inset: 0; width: 100%; height: 100%; border: none; }
+.artifact-shield { z-index: 2; }
+.artifact-status, .artifact-image { display: grid; place-items: center; height: 100%; color: #8e9091; }
+.artifact-image { padding: 12px; background: #f5f7fa; }
+.artifact-image img { width: 100%; height: 100%; min-height: 0; min-width: 0; object-fit: contain; }
+.artifact-markdown, .artifact-text, .artifact-editor {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 16px 20px;
+  margin: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+  line-height: 1.7;
+}
+.artifact-editor, .artifact-text {
+  white-space: pre-wrap;
+  font-family: Consolas, monospace;
+  color: inherit;
+  resize: none;
+  border: 0;
+  outline: none;
+  tab-size: 4;
+}
+.artifact-editor:focus { box-shadow: inset 0 0 0 1px #c5e4ff; }
+.artifact-markdown > :first-child { margin-top: 0; }
+.artifact-markdown h1 { font-size: 22px; }
+.artifact-markdown h2 { font-size: 18px; }
+.artifact-markdown h3 { font-size: 16px; }
+.artifact-markdown a { color: var(--accent); }
+.artifact-markdown pre { padding: 12px; overflow: auto; border-radius: 4px; background: #f5f7fa; }
+.artifact-markdown table { border-collapse: collapse; }
+.artifact-markdown th, .artifact-markdown td { padding: 5px 10px; border: 1px solid var(--line); }
+.artifact-markdown th { background: #f5f7fa; }

@@ -215,12 +215,13 @@ export class XiaoQWsClient {
     // server filter by its own configured provider (thread_processor.rs),
     // which hides threads created under other providers (e.g. deepseek).
     // Wire keys are camelCase (serde rename_all); values for sort enums
-    // are snake_case (updated_at/desc).
+    // are snake_case (recency_at/desc). Recency = last turn start/complete,
+    // so opening a thread (resume) neither retimes nor reorders the list.
     return this.request("thread/list", {
       cwd,
       limit,
       modelProviders: [],
-      sortKey: "updated_at",
+      sortKey: "recency_at",
       sortDirection: "desc",
     }) as Promise<ThreadListResult>;
   }
@@ -231,7 +232,7 @@ export class XiaoQWsClient {
     return this.request("thread/list", {
       limit,
       modelProviders: [],
-      sortKey: "updated_at",
+      sortKey: "recency_at",
       sortDirection: "desc",
     }) as Promise<ThreadListResult>;
   }

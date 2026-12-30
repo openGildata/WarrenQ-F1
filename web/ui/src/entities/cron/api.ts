@@ -67,10 +67,10 @@ export async function fetchCronRuns(id: string, limit = 50): Promise<RunLogEntry
   return requestJson<RunLogEntry[]>("GET", `/api/cron/jobs/${encodeURIComponent(id)}/runs?limit=${limit}`);
 }
 
-export async function fetchCronRun(id: string, runId: string): Promise<RunLogEntry | null> {
-  const runs = await requestJson<RunLogEntry[]>(
+export async function fetchCronRun(id: string, runId: string): Promise<CronRunWithArtifacts | null> {
+  const runs = await requestJson<CronRunWithArtifacts[]>(
     "GET",
-    `/api/cron/jobs/${encodeURIComponent(id)}/runs?runId=${encodeURIComponent(runId)}`,
+    `/api/cron/jobs/${encodeURIComponent(id)}/runs?runId=${encodeURIComponent(runId)}&includeArtifacts=true`,
   );
   return runs.find((run) => run.runId === runId) ?? null;
 }

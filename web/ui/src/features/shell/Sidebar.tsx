@@ -56,8 +56,10 @@ export function readMenuCollapsed(): boolean {
 }
 
 function threadListSignature(threads: ThreadItem[]): string {
+  // recency_at drives list time/order; updated_at stays for status/unread probes.
+  // A resume bumps only updated_at, which no longer retimes or reorders rows.
   return JSON.stringify(threads.map((thread) => [
-    thread.id, thread.updated_at, thread.name, thread.runtimeStatus, thread.readState?.revision,
+    thread.id, thread.updated_at, thread.recency_at, thread.name, thread.runtimeStatus, thread.readState?.revision,
   ]));
 }
 

@@ -1058,13 +1058,32 @@
 .cron-manage .cron-card__preview-link:hover {
   color: #2a79ee;
 }
+.cron-manage .cron-card__preview .cron-run-files {
+  flex: 1;
+}
+.cron-manage .cron-card__preview .cron-run-files__button {
+  gap: 4px;
+  padding: 0;
+  background: transparent;
+}
+.cron-manage .cron-card__preview .cron-run-files__button:hover {
+  color: #2a79ee;
+}
 .cron-manage .cron-card__preview-time {
   flex-shrink: 0;
   color: #8e9091;
   font-size: 11px;
 }
+.cron-manage .cron-card__preview-failed {
+  flex-shrink: 0;
+  color: #f53f3f;
+  font-size: 12px;
+}
 .cron-manage .cron-card__preview-more {
   flex-shrink: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
   color: #2a79ee;
   text-decoration: none;
   cursor: pointer;

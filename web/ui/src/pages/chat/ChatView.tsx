@@ -5,7 +5,7 @@ import { fetchModels, readConversationReadState, readThreadHistory, resumeThread
 import type { ModelItem } from "../../api/types";
 import { deltaRole, deltaTitle, isDeltaMethod, renderHistoryTurn, renderThreadItem } from "../../api/items";
 import type { ChatMsg } from "../../api/items";
-import { collectSessionArtifacts } from "../../features/conversation/SessionFilesPanel";
+import { leave, show, syncFiles } from "../../features/artifacts/workspace";
 import { Composer } from "../../features/composer/Composer";
 import { MessageBubble } from "../../features/conversation/MessageBubble";
 import { MsgBubble } from "../../features/conversation/MessageStream";
@@ -16,7 +16,7 @@ import type { OverlayEntry } from "../../features/conversation/ThreadOverlay";
 import "../../features/conversation/thread-overlay.css";
 import { QueryIndex } from "../../features/conversation/QueryIndex";
 import { useQueryIndexSync } from "../../features/conversation/useQueryIndexSync";
-import { SessionFilesPanel } from "../../features/conversation/SessionFilesPanel";
+import { collectSessionArtifacts, SessionFilesPanel } from "../../features/conversation/SessionFilesPanel";
 import "../../features/conversation/session-files.css";
 import { ShareBar, ShareResultModal } from "../../features/conversation/ShareBar";
 import "../../features/conversation/share-bar.css";
@@ -277,13 +277,18 @@ export function ChatView() {
     writeBuffer(threadId, [...readBuffer(threadId), m]);
   }
 
+  /** 剥掉终态错误气泡的通道前缀（`出错：/turn 失败:`），仅留正文作同轮去重比对。 */
+  function errorBodyOf(text: string): string {
+    return text.replace(/^(turn\s*失败\s*[:：]\s*|出错\s*[:：]\s*)/, "").trim();
+  }
+
   /**
    * 聚粒不足终态提示：同一轮服务端会连发两条（`error`(willRetry=false) 与
    * `turn/completed`(failed)），文案都带欠费原文。统一成一条卡片，正文去掉
    * “出错：/turn 失败:” 前缀（`InsufficientBalanceNotice` 直接展示该文案）。
    */
   function pushInsufficientBalanceNotice(threadId: string, rawText: string) {
-    const text = rawText.replace(/^(turn\s*失败\s*[:：]\s*|出错\s*[:：]\s*)/, "").trim();
+    const text = errorBodyOf(rawText);
     const buf = readBuffer(threadId);
     let hit = -1;
     for (let i = buf.length - 1; i >= 0; i -= 1) {
@@ -299,6 +304,25 @@ export function ChatView() {
       return;
     }
     pushToThread(threadId, { key: `b:${Date.now()}`, role: "sys", text });
+  }
+
+  /**
+   * 普通终态错误气泡（同轮只留第一条）：服务端同轮会连发 `error` 与
+   * `turn/completed`(failed)/`turn/failed`，正文相同只是前缀不同
+   * （`出错：…` vs `turn 失败: …`），此前两条都显示。剥前缀比正文，
+   * 往回扫到上一条用户消息为止——同轮重复不再追加，下一轮重新发送后照常提示。
+   */
+  function pushSysErrorOnce(threadId: string, m: ChatMsg) {
+    const body = errorBodyOf(m.text);
+    if (body) {
+      const buf = readBuffer(threadId);
+      for (let i = buf.length - 1; i >= 0; i -= 1) {
+        const prev = buf[i];
+        if (prev.role === "user") break;
+        if (prev.role === "sys" && errorBodyOf(prev.text) === body) return;
+      }
+    }
+    pushToThread(threadId, m);
   }
 
   /** 同一 itemId 在「历史」与「实时流」里必须复用同一个气泡键。
@@ -520,12 +544,13 @@ export function ChatView() {
    * 是否够长、是否已有名字都由服务端判定（它读 `thread/read`），这里只做「每线程只发一次」，
    * 避免每轮 turn 完成都打一次接口。失败无感知，标题回落首问原文。
    */
-  function maybeRequestThreadTitle(threadId: string) {
+  function maybeRequestThreadTitle(threadId: string, turnId?: string | null) {
     if (titleRequestedRef.current.has(threadId)) return;
     const t = useWebStore.getState().threads.find((x) => x.id === threadId);
     if (!t || t.name) return;
     titleRequestedRef.current.add(threadId);
-    void requestThreadTitle(threadId);
+    // turnId 透传给服务端做 gildata 追踪头对齐（x-question-id/X-Root-Question-Id）。
+    void requestThreadTitle(threadId, undefined, turnId ?? undefined);
   }
 
   /**
@@ -602,6 +627,10 @@ export function ChatView() {
    */
   function openChildThread(threadId: string, title: string) {
     if (!threadId) return;
+    // 兜底：钻取目标是主会话本身（子→主的 send_message 卡）时禁止入栈，
+    // 否则覆盖层面包屑会把主会话当子层级嵌套一层。按钮层已按 rootThreadId 隐藏，
+    // 这里防任何其它入口绕进来。
+    if (threadId === activeRef.current) return;
     const existing = overlayRef.current.findIndex((e) => e.threadId === threadId);
     if (existing >= 0) {
       setOverlay((prev) => prev.slice(0, existing + 1));
@@ -764,7 +793,7 @@ export function ChatView() {
             if (isInsufficientBalanceText(failedText)) {
               pushInsufficientBalanceNotice(threadId, failedText);
             } else {
-              pushToThread(threadId, { key: `f:${Date.now()}`, role: "sys", text: `turn 失败: ${failedText}` });
+              pushSysErrorOnce(threadId, { key: `f:${Date.now()}`, role: "sys", text: `turn 失败: ${failedText}` });
             }
           }
           if (isActive) setErr(null);
@@ -787,7 +816,7 @@ export function ChatView() {
         );
         if (!isListedThread(threadId)) return;
         // 首轮完成 → 尝试生成 AI 标题（服务端自判阈值/是否已有名字，此处每线程仅发一次）。
-        maybeRequestThreadTitle(threadId);
+        maybeRequestThreadTitle(threadId, doneTurnId);
         return;
       }
       if (n.method === "turn/failed") {
@@ -805,7 +834,7 @@ export function ChatView() {
         if (insufficient || isInsufficientBalanceText(detailed)) {
           pushInsufficientBalanceNotice(threadId, insufficient ? described : detailed);
         } else {
-          pushToThread(threadId, { key: `f:${Date.now()}`, role: "sys", text: `turn 失败: ${detailed}` });
+          pushSysErrorOnce(threadId, { key: `f:${Date.now()}`, role: "sys", text: `turn 失败: ${detailed}` });
         }
         clearThreadFlight(threadId);
         return;
@@ -830,7 +859,7 @@ export function ChatView() {
           if (isInsufficientBalanceText(text)) {
             pushInsufficientBalanceNotice(threadId, text);
           } else {
-            pushToThread(threadId, {
+            pushSysErrorOnce(threadId, {
               key: `e:${Date.now()}`,
               role: "sys",
               text: `出错：${text}`,
@@ -1343,13 +1372,7 @@ export function ChatView() {
   const roundPanels = useMemo(() => {
     const allowsArtifacts = rounds.map(({ run, monitorResult }) => run?.kind !== "monitor" || monitorResult === "hit");
     const perRoundPaths: Set<string>[] = rounds.map((r, i) => {
-      if (!allowsArtifacts[i]) return new Set<string>();
-      try {
-        const merged = collectSessionArtifacts(r.msgs, ws?.cwd);
-        return new Set([...merged.images, ...merged.files].map((f) => f.path));
-      } catch {
-        return new Set<string>();
-      }
+      return allowsArtifacts[i] ? collectSessionArtifacts(r.msgs, ws?.cwd) : new Set<string>();
     });
     // 运行中轮不参与“最新轮抢占”：它的 path 不应把老轮已展示的卡片顶掉；
     // 老轮常显，运行轮隐藏，终态后运行轮变普通轮自动出现（统一最后一步一起拿）。
@@ -1361,13 +1384,23 @@ export function ChatView() {
       for (const p of set) latestIdxByPath.set(p, idx);
     });
     return rounds.map((r, idx) => {
-      const latestExcluded: string[] = [];
-      for (const p of perRoundPaths[idx]) {
-        if ((latestIdxByPath.get(p) ?? idx) > idx) latestExcluded.push(p);
-      }
-      return { round: r, exclude: latestExcluded, isRunning: isRunningRound(idx), showArtifacts: allowsArtifacts[idx] };
+      const paths = [...perRoundPaths[idx]].filter((p) => latestIdxByPath.get(p) === idx);
+      return { round: r, paths, isRunning: isRunningRound(idx) };
     });
   }, [rounds, ws?.cwd, turnRunning]);
+
+  const scope = useMemo(() => ws && activeThreadId
+    ? { workspace: ws.id, thread: activeThreadId } : null, [ws?.id, activeThreadId]);
+  const files = useMemo(() => roundPanels.flatMap((r) => r.paths), [roundPanels]);
+  useEffect(() => {
+    if (scope) syncFiles(scope, files);
+  }, [scope, files]);
+  useEffect(() => () => {
+    if (scope) void leave(scope);
+  }, [scope]);
+  const previewArtifact = (path: string) => {
+    if (scope) void show(scope, files, path);
+  };
 
   if (!ws) {
     return <ChatPlaceholder text="请先在左侧新建或选择工作区，再开始对话。" />;
@@ -1498,18 +1531,15 @@ export function ChatView() {
                         runAtMs={isCronConversation && isLastAgent ? rp.round.run?.startedAtMs : undefined}
                         hideAll={m.role === "agent" && !isLastAgent}
                         onOpenChild={openChildThread}
+                        rootThreadId={activeThreadId}
                         onShare={
                           !shareMode && isLastAgent && !rp.isRunning && !turnRunning
                             ? () => void enterShareMode(roundIdx)
                             : undefined
                         }
                         footerExtra={
-                          rp.showArtifacts && isLastAgent && !rp.isRunning ? (
-                            <SessionFilesPanel
-                              msgs={rp.round.msgs}
-                              cwd={ws.cwd}
-                              excludePaths={rp.exclude}
-                            />
+                          rp.paths.length > 0 && isLastAgent ? (
+                            <SessionFilesPanel paths={rp.paths} onPreview={previewArtifact} />
                           ) : undefined
                         }
                       />
@@ -1525,12 +1555,8 @@ export function ChatView() {
                       </div>
                     );
                   })}
-                  {rp.showArtifacts && !rp.isRunning && !rp.round.lastAgent && (
-                    <SessionFilesPanel
-                      msgs={rp.round.msgs}
-                      cwd={ws.cwd}
-                      excludePaths={rp.exclude}
-                    />
+                  {rp.paths.length > 0 && !rp.round.lastAgent && (
+                    <SessionFilesPanel paths={rp.paths} onPreview={previewArtifact} />
                   )}
                 </div>
               );
@@ -1607,6 +1633,7 @@ export function ChatView() {
             onClose={closeOverlay}
             onRetry={(id) => void loadOverlayHistory(id)}
             onOpenChild={openChildThread}
+            rootThreadId={activeThreadId}
           />
         )}
         {/* 分享结果弹窗：公用 Modal + 复制图片/下载 PNG，关闭即释放。 */}

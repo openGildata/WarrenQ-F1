@@ -22,6 +22,21 @@ function basenameOfPath(p: string): string {
   return parts[parts.length - 1] || p;
 }
 
+/**
+ * 相对路径判定（无 scheme 的引用）：模型偶发把产物写成 `[标题](文件名.html)` 这类
+ * 相对路径链接，点击会按当前 origin 解析到 web-server 上不存在的路径，命中 SPA
+ * fallback 回首页、新标签页又不继承 sessionStorage 登录态而落到登录页。
+ * 这类链接一律降级为纯文本不跳转；http(s)/mailto 等外链与协议相对 `//host` 不在此列。
+ */
+function isRelativeHref(href?: string | null): boolean {
+  const h = (href ?? "").trim();
+  if (!h) return true;
+  if (/^[a-zA-Z]:[\\/]/.test(h) || h.startsWith("\\\\")) return true;
+  if (h.startsWith("//")) return false;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return false;
+  return true;
+}
+
 /** 从 markdown 文本按出现顺序收集图片，供查看器翻页（与 render 侧 `img` 同口径）。 */
 function collectMarkdownViewerItems(text: string): ViewerImageItem[] {
   if (!text || !text.includes("![")) return [];
@@ -63,11 +78,14 @@ export function MarkdownContent({ text, streaming }: MarkdownContentProps) {
         }
         return <input type={type} checked={checked} readOnly disabled />;
       },
-      a: ({ children, href }) => (
-        <a className="md-link" href={href} target="_blank" rel="noreferrer noopener">
-          {children}
-        </a>
-      ),
+      a: ({ children, href }) => {
+        if (isRelativeHref(href)) return <span>{children}</span>;
+        return (
+          <a className="md-link" href={href} target="_blank" rel="noreferrer noopener">
+            {children}
+          </a>
+        );
+      },
       blockquote: ({ children }) => <blockquote className="md-quote">{children}</blockquote>,
       hr: () => <hr className="md-hr" />,
       table: ({ children }) => (

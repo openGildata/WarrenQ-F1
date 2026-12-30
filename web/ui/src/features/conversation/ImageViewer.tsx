@@ -1,9 +1,12 @@
 // 独立全屏图片查看器（不依赖 shared/ui-kit/Modal，自闭环 portal + 自有样式）。
 // 入口：对话气泡直显图（MessageBubble BubbleImages）、markdown 图片（MarkdownContent）、
 // 任务产出图片卡（SessionFilesPanel）。浏览器可查看的图片统一进查看器，不跳新签页。
+// 仅桌面壳：本地图头栏「打开目录」走 `plugin:opener|reveal_item_in_dir` 定位；浏览器模式不显示。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { isDesktopShell } from "../shell/AppHeader";
+import { extractLocalPath } from "../../shared/lib/mediaUrl";
+import { desktopInvoke } from "../../shared/lib/tauriBridge";
 import "./image-viewer.css";
 
 export interface ViewerImageItem {
@@ -42,12 +45,17 @@ export function ImageViewer({ items, index, onIndexChange, onClose }: ImageViewe
       return false;
     }
   });
+  // 桌面壳「打开目录」目标路径：仅本地绝对路径图可定位，远端/相对路径为 ""（按钮隐藏）。
+  const revealPath = isDesktop
+    ? extractLocalPath(cur?.rawPath) || extractLocalPath(cur?.src)
+    : "";
   const [scale, setScale] = useState(1);
   const [rotation, setRotation] = useState(0);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [actualSize, setActualSize] = useState(false);
   const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [loadError, setLoadError] = useState(false);
+  const [revealState, setRevealState] = useState<"idle" | "opening" | "done" | "error">("idle");
   const dragRef = useRef<{ startX: number; startY: number; origX: number; origY: number; dragging: boolean }>({
     startX: 0,
     startY: 0,
@@ -56,6 +64,7 @@ export function ImageViewer({ items, index, onIndexChange, onClose }: ImageViewe
     dragging: false,
   });
   const pinchRef = useRef<{ dist: number; scale: number } | null>(null);
+  const revealTimerRef = useRef<number | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
 
   // 切图时重置视图（缩放/旋转/位移/实际尺寸/加载态）。
@@ -66,6 +75,7 @@ export function ImageViewer({ items, index, onIndexChange, onClose }: ImageViewe
     setActualSize(false);
     setNaturalSize(null);
     setLoadError(false);
+    setRevealState("idle");
   }, [safeIndex, cur?.src]);
 
   // 锁 body 滚动 + Esc/方向键/缩放快捷键。
@@ -122,6 +132,37 @@ export function ImageViewer({ items, index, onIndexChange, onClose }: ImageViewe
   const next = useCallback(() => {
     if (safeIndex < items.length - 1) onIndexChange(safeIndex + 1);
   }, [safeIndex, items.length, onIndexChange]);
+
+  // 桌面壳：在系统文件管理器中打开所在目录并定位当前图片（`opener:default` 已含 reveal 权限）。
+  const scheduleRevealReset = useCallback(() => {
+    if (revealTimerRef.current) window.clearTimeout(revealTimerRef.current);
+    revealTimerRef.current = window.setTimeout(() => setRevealState("idle"), 2000);
+  }, []);
+
+  const onRevealInDir = useCallback(async () => {
+    if (!revealPath || revealState === "opening") return;
+    const invoke = desktopInvoke();
+    if (!invoke) {
+      setRevealState("error");
+      scheduleRevealReset();
+      return;
+    }
+    setRevealState("opening");
+    try {
+      await invoke("plugin:opener|reveal_item_in_dir", { paths: [revealPath] });
+      setRevealState("done");
+    } catch {
+      setRevealState("error");
+    }
+    scheduleRevealReset();
+  }, [revealPath, revealState, scheduleRevealReset]);
+
+  useEffect(
+    () => () => {
+      if (revealTimerRef.current) window.clearTimeout(revealTimerRef.current);
+    },
+    [],
+  );
 
   const onWheel = useCallback((e: React.WheelEvent) => {
     e.preventDefault();
@@ -257,6 +298,28 @@ export function ImageViewer({ items, index, onIndexChange, onClose }: ImageViewe
                 右转
               </button>
             </div>
+            {revealPath && (
+              <button
+                type="button"
+                className="imgv-btn imgv-btn--text"
+                onClick={() => void onRevealInDir()}
+                disabled={revealState === "opening"}
+                title={
+                  revealState === "error"
+                    ? `打开失败：${revealPath}`
+                    : `在系统文件管理器中打开所在目录并定位（${revealPath}）`
+                }
+                aria-label="打开所在目录"
+              >
+                {revealState === "opening"
+                  ? "打开中…"
+                  : revealState === "done"
+                    ? "已打开"
+                    : revealState === "error"
+                      ? "打开失败"
+                      : "打开目录"}
+              </button>
+            )}
             <a className="imgv-btn imgv-btn--text imgv-link" href={cur.src} download={titleName} title="下载原图">
               下载
             </a>

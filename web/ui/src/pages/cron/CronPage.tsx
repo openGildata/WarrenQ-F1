@@ -14,7 +14,6 @@ import {
   deleteCronJob,
   fetchCronJobs,
   fetchCronRun,
-  fetchCronRuns,
   fetchCronRunsWithArtifacts,
   fetchCronStatus,
   runCronJob,
@@ -222,7 +221,7 @@ export function CronPage(): React.JSX.Element {
   const [timelineFilter, setTimelineFilter] = useState<StatusFilter>("all");
   const [timelineLimit, setTimelineLimit] = useState(50);
   const [reportedRunningIds, setRunningIds] = useState<string[]>([]);
-  const [latestRuns, setLatestRuns] = useState<Record<string, RunLogEntry | null>>({});
+  const [latestRuns, setLatestRuns] = useState<Record<string, CronRunWithArtifacts | null>>({});
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [templateVisible, setTemplateVisible] = useState(true);
   const templateCarouselRef = useRef<HTMLDivElement | null>(null);
@@ -256,15 +255,13 @@ export function CronPage(): React.JSX.Element {
       setError("");
       const previews = await Promise.all(
         list.map((j) =>
-          fetchCronRuns(j.id, 1)
+          fetchCronRunsWithArtifacts(j.id, 1)
             .then((r) => ({ id: j.id, entry: r[0] ?? null }))
-            .catch(() => ({ id: j.id, entry: null as RunLogEntry | null })),
+            .catch(() => ({ id: j.id, entry: null })),
         ),
       );
       if (requestId !== jobsRequestId.current) return;
-      const map: Record<string, RunLogEntry | null> = {};
-      for (const p of previews) map[p.id] = p.entry;
-      setLatestRuns(map);
+      setLatestRuns(Object.fromEntries(previews.map(({ id, entry }) => [id, entry])));
     } catch (e) {
       // 只有「列表本身拿不到」才整页报错；运行/保存失败走 actionError 提示条。
       if (requestId === jobsRequestId.current) setError(e instanceof Error ? e.message : String(e));
@@ -308,19 +305,28 @@ export function CronPage(): React.JSX.Element {
     navigate("home");
   }, []);
 
+  const updateLatestRun = useCallback((entry: CronRunWithArtifacts) => {
+    setLatestRuns((prev) =>
+      (prev[entry.jobId]?.runAtMs ?? 0) > entry.runAtMs ? prev : { ...prev, [entry.jobId]: entry },
+    );
+  }, []);
+
   const loadTimeline = useCallback(async (jobId: string) => {
     const requestId = ++timelineRequestId.current;
     const isCurrent = () => detailJobIdRef.current === jobId && requestId === timelineRequestId.current;
     setTimelineLoading(true);
     try {
       const entries = await fetchCronRunsWithArtifacts(jobId, 200);
-      if (isCurrent()) setTimeline(entries);
+      if (!isCurrent()) return;
+      setTimeline(entries);
+      // 任务可能在列表打开后才完成，卡片和详情应展示同一次执行的文件。
+      if (entries[0]) updateLatestRun(entries[0]);
     } catch {
       if (isCurrent()) setTimeline([]);
     } finally {
       if (isCurrent()) setTimelineLoading(false);
     }
-  }, []);
+  }, [updateLatestRun]);
 
   const openDetail = useCallback((jobId: string) => {
     detailJobIdRef.current = jobId;
@@ -461,9 +467,7 @@ export function CronPage(): React.JSX.Element {
       activeTestRuns.current.delete(jobId);
       setTestingIds((prev) => prev.filter((id) => id !== jobId));
       if (entry) {
-        setLatestRuns((prev) =>
-          (prev[jobId]?.runAtMs ?? 0) > entry.runAtMs ? prev : { ...prev, [jobId]: entry },
-        );
+        updateLatestRun(entry);
         if (detailJobIdRef.current === jobId) void loadTimeline(jobId);
       }
       const requestId = ++jobsRequestId.current;
@@ -881,6 +885,7 @@ export function CronPage(): React.JSX.Element {
                       onEdit={() => openEdit(job)}
                       onToggle={() => void handleToggle(job)}
                       onDelete={() => setDeletingJob(job)}
+                      onRevealError={setActionError}
                       onPreview={(entry) => {
                         setPreviewEntry(entry);
                         setPreviewJobId(job.id);
@@ -1027,12 +1032,13 @@ function CronCard(props: {
   job: CronJob;
   selected: boolean;
   running: boolean;
-  latestRun: RunLogEntry | null;
+  latestRun: CronRunWithArtifacts | null;
   busy: boolean;
   onSelect: () => void;
   onEdit: () => void;
   onToggle: () => void;
   onDelete: () => void;
+  onRevealError: (message: string) => void;
   onPreview: (entry: RunLogEntry) => void;
   onOpenDrawer: () => void;
 }): React.JSX.Element {
@@ -1063,6 +1069,7 @@ function CronCard(props: {
       aria-selected={props.selected}
       onClick={props.onSelect}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") props.onSelect();
       }}
     >
@@ -1082,6 +1089,34 @@ function CronCard(props: {
         <div className="cron-card__desc">{desc ?? ""}</div>
         {preview == null ? (
           <div className="cron-card__preview cron-card__preview--empty">暂无执行结果</div>
+        ) : preview.artifacts?.length ? (
+          <div className="cron-card__preview">
+            <CronRunFiles
+              key={preview.runId ?? preview.runAtMs}
+              run={preview}
+              limit={1}
+              onRevealError={props.onRevealError}
+            />
+            {preview.artifacts.length > 1 && (
+              <button
+                type="button"
+                className="cron-card__preview-more"
+                aria-label={`查看全部 ${preview.artifacts.length} 个文件`}
+                title={preview.artifacts.map((file) => file.name).join("\n")}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  props.onOpenDrawer();
+                }}
+              >
+                +{preview.artifacts.length - 1}
+              </button>
+            )}
+            {preview.status === "error" ? (
+              <span className="cron-card__preview-failed" title={preview.error}>执行失败</span>
+            ) : (
+              <span className="cron-card__preview-time">{formatGenerationTime(preview.runAtMs)}</span>
+            )}
+          </div>
         ) : preview.status === "error" ? (
           <div className="cron-card__preview cron-card__preview--error">
             <CronFaultCloseIcon />

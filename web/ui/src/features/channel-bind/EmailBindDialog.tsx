@@ -81,6 +81,44 @@ export function EmailBindDialog({
     })();
   }, [refresh]);
 
+  /** 表单 SMTP 与服务端已保存配置是否不一致（发码只读服务端配置，不一致必须先保存）。 */
+  function smtpFormDirty(): boolean {
+    if (!smtp?.configured) return true;
+    // 输入了新密码即视为改动（保存成功会清空密码框）。
+    if (pass) return true;
+    if (host.trim() !== smtp.host) return true;
+    if ((Number(port) || 0) !== smtp.port) return true;
+    if (secure !== smtp.secure) return true;
+    if (fromName.trim() !== (smtp.fromName ?? "")) return true;
+    // 已存账号只回脱敏值（首字符***@域名），只能按首字符+域名粗比，精确比对做不到。
+    if (user.trim()) {
+      const masked = smtp.userMasked;
+      const at = masked.indexOf("@");
+      if (at > 0) {
+        const u = user.trim();
+        if (!u.startsWith(masked.charAt(0)) || !u.endsWith("@" + masked.slice(at + 1))) return true;
+      }
+    }
+    return false;
+  }
+
+  /** 保存表单 SMTP（连通校验后落盘并刷新本地状态）；失败抛错给调用方展示。 */
+  async function doSaveSmtp(): Promise<boolean> {
+    const next = await postEmailConfig({
+      host: host.trim(),
+      port: Number(port) || 587,
+      secure,
+      user: user.trim(),
+      pass,
+      fromName: fromName.trim() || undefined,
+    });
+    if (!mounted.current) return false;
+    setSmtp(next);
+    setPass("");
+    onChangedRef.current();
+    return true;
+  }
+
   async function handleSaveSmtp() {
     if (saving) return;
     setError(null);
@@ -91,19 +129,9 @@ export function EmailBindDialog({
     }
     setSaving(true);
     try {
-      const next = await postEmailConfig({
-        host: host.trim(),
-        port: Number(port) || 587,
-        secure,
-        user: user.trim(),
-        pass,
-        fromName: fromName.trim() || undefined,
-      });
-      if (!mounted.current) return;
-      setSmtp(next);
-      setPass("");
-      setInfo("SMTP 已连通并保存（密码仅存服务端）。");
-      onChangedRef.current();
+      if (await doSaveSmtp()) {
+        setInfo("SMTP 已连通并保存（密码仅存服务端）。");
+      }
     } catch (e) {
       if (mounted.current) setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -112,12 +140,34 @@ export function EmailBindDialog({
   }
 
   async function handleSendCode() {
-    if (sending) return;
+    if (sending || saving) return;
     setError(null);
     setInfo("");
     if (!email.trim()) {
       setError("请填写收件邮箱。");
       return;
+    }
+    // 发码只认服务端已保存的 SMTP 配置：表单有未保存改动（或从未保存）时先自动保存一次，
+    // 保存的连通校验失败就中止发码并显示原因，避免用户点发码才发现根本没存。
+    if (smtpFormDirty()) {
+      if (!host.trim() || !user.trim() || !pass) {
+        setError(
+          smtp?.configured
+            ? "SMTP 配置已修改，请填写发信账号与授权密码后重试（将自动保存）。"
+            : "请先填写 SMTP 服务器、发信账号与授权密码，系统将自动保存后发码。",
+        );
+        return;
+      }
+      setSaving(true);
+      try {
+        if (!(await doSaveSmtp())) return;
+        setInfo("SMTP 已连通并保存，正在发送验证码…");
+      } catch (e) {
+        if (mounted.current) setError(e instanceof Error ? e.message : String(e));
+        return;
+      } finally {
+        if (mounted.current) setSaving(false);
+      }
     }
     setSending(true);
     try {
@@ -178,7 +228,7 @@ export function EmailBindDialog({
         <>
           <Button onClick={onClose}>关闭</Button>
           {!binding && (
-            <Button loading={sending} disabled={sending || loading} onClick={() => void handleSendCode()}>
+            <Button loading={sending} disabled={sending || saving || loading} onClick={() => void handleSendCode()}>
               {sending ? "发送中…" : "发验证码"}
             </Button>
           )}

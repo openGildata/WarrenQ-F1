@@ -1,5 +1,7 @@
 // 专家搜索（源 expert-search.ts 去 lit 重写，类名/DOM 与源一致）。
 // 行为语义原样：28px 高 / 196px 宽 / 300ms 防抖 / 清空按钮。
+// IME 组合期不 emit、不回同步父级 query（防抖回声在组合停顿时以旧值覆写 DOM 结束组合）；
+// 组合结束时一次性 emit 最终值，与外部 query 冲突则外部优先。
 
 import { useEffect, useRef, useState } from "react";
 
@@ -12,8 +14,17 @@ export function ExpertSearch({
 }) {
   const [value, setValue] = useState(query);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const composingRef = useRef(false);
+  // 组合期间到达的外部 query（null = 无待处理变更），组合结束时再对齐。
+  const pendingQueryRef = useRef<string | null>(null);
 
-  useEffect(() => setValue(query), [query]);
+  useEffect(() => {
+    if (composingRef.current) {
+      pendingQueryRef.current = query;
+      return;
+    }
+    setValue(query);
+  }, [query]);
   useEffect(
     () => () => {
       if (timer.current) clearTimeout(timer.current);
@@ -41,7 +52,24 @@ export function ExpertSearch({
         value={value}
         onChange={(e) => {
           setValue(e.target.value);
-          emit(e.target.value);
+          if (!composingRef.current && !(e.nativeEvent as InputEvent).isComposing) emit(e.target.value);
+        }}
+        onCompositionStart={() => {
+          composingRef.current = true;
+          pendingQueryRef.current = null;
+        }}
+        onCompositionEnd={(e) => {
+          composingRef.current = false;
+          const v = e.currentTarget.value;
+          const pending = pendingQueryRef.current;
+          pendingQueryRef.current = null;
+          if (pending !== null && pending !== v) {
+            // 组合期间外部 query 已变更（且与最终文本冲突），外部优先。
+            setValue(pending);
+            return;
+          }
+          setValue(v);
+          emit(v);
         }}
       />
       <button

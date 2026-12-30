@@ -89,6 +89,7 @@ export function HomeLanding() {
         preview: stripComposerTags(value).slice(0, 40),
         cwd: ws.cwd,
         updated_at: thread?.updated_at ?? Date.now(),
+        recency_at: thread?.recency_at ?? thread?.updated_at ?? Date.now(),
         model: thread?.model ?? split.model ?? preferredModel,
         ...(split.provider ? { model_provider: split.provider } : {}),
       });

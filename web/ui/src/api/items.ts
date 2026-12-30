@@ -191,6 +191,11 @@ function str(v: unknown, max = 4000): string {
   }
 }
 
+/** 最终回复/计划正文不截断：string 原样返回，非 string 走 str() 兜底。 */
+function fullText(v: unknown): string {
+  return typeof v === "string" ? v : str(v);
+}
+
 function userContentText(content: unknown): string {
   if (!Array.isArray(content)) return "";
   return content
@@ -326,7 +331,7 @@ function renderThreadItemBody(
     case "agentMessage": {
       const answer = monitor ? parseMonitorAnswer(o.text, o.phase) : null;
       if (answer && !answer.text) return null;
-      const text = answer?.text ?? (str(o.text) || "(空回复)");
+      const text = answer?.text ?? (fullText(o.text) || "(空回复)");
       const images = extractMarkdownImages(text);
       const files = extractMarkdownFileLinks(text);
       return {
@@ -541,18 +546,31 @@ function renderThreadItemBody(
     }
     case "subAgentActivity": {
       // B区：子任务动态（started/interacted/interrupted/completed）。
-      // Wire: `ThreadItem::SubAgentActivity { kind, agent_thread_id, agent_path }`。
+      // Wire: `ThreadItem::SubAgentActivity { kind, agent_thread_id, agent_path, agent_title }`。
+      // 展示名优先用户侧标题 agent_title；老记录没有时回退 canonical path 的最后一段
+      // （如 /root/audit_demand → audit_demand），避免把完整路径当链接展示。
       const kindZh = getSubActivityTitle(o.kind) ?? "子任务动态";
-      const path = asShortText(o.agent_path ?? o.agentPath) || asShortText(o.agent_thread_id ?? o.agentThreadId);
+      const rawPath = asShortText(o.agent_path ?? o.agentPath);
+      const path = rawPath || asShortText(o.agent_thread_id ?? o.agentThreadId);
       const agentThreadId = asShortText(o.agent_thread_id ?? o.agentThreadId);
+      const agentTitle = asShortText(o.agent_title ?? o.agentTitle);
+      const fallbackName = rawPath
+        ? rawPath.split("/").filter(Boolean).pop() ?? rawPath
+        : path;
+      const displayName = agentTitle ?? fallbackName;
+      // 子 → 主的联系（agentPath=/root）：接收方就是主会话本身，钻取会把主线程
+      // 当子层级 push 进覆盖层栈、面包屑嵌套一层主会话，故不落 linkThreadId，
+      // 卡片只展示不可点。collabAgentToolCall 的同类卡在 items 层判不出根，
+      // 由 ChatView 的 rootThreadId 守卫 + openChildThread 兜底拦截。
+      const isRootAgent = rawPath === "/root";
       return {
         key,
         role: "tool",
         kind: "subAgentActivity",
-        title: path ? `${kindZh} · ${str(path, 120)}` : kindZh,
+        title: displayName ? `${kindZh} · ${str(displayName, 120)}` : kindZh,
         text: path || str(o, 800),
-        ...(agentThreadId
-          ? { linkThreadId: agentThreadId, linkTitle: asShortText(o.agent_path ?? o.agentPath) ?? kindZh }
+        ...(agentThreadId && !isRootAgent
+          ? { linkThreadId: agentThreadId, linkTitle: displayName ?? kindZh }
           : {}),
       };
     }
@@ -623,7 +641,7 @@ function renderThreadItemBody(
       };
     }
     case "plan":
-      return { key, role: "agent", text: str(o.text) };
+      return { key, role: "agent", text: fullText(o.text) };
     case "hookPrompt":
       return null;
     default: {

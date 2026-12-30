@@ -291,6 +291,23 @@
   white-space: nowrap;
 }
 
+/* 官方文档外链：浏览器开新标签页，桌面壳走 opener 调系统浏览器（见 shared/lib/openStaticPage）。 */
+.model-form__doc-link {
+  font-size: 13px;
+  color: #0080ff;
+  text-decoration: none;
+  line-height: 20px;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+.model-form__doc-link:hover {
+  text-decoration: underline;
+}
+
 .model-config__error-inline {
   color: #f53f3f;
   font-size: 12px;
