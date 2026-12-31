@@ -222,6 +222,10 @@ code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size
   to { opacity: 1; transform: translateY(0); }
 }
 
+@media (max-width: 66rem) {
+  .topnav, .nav-links { gap: .9rem; }
+}
+
 @media (max-width: 46rem) {
   .wrap { width: min(100% - 2rem, 72rem); }
   .doc-layout { grid-template-columns: minmax(0, 1fr); padding-block: 1.4rem 3rem; }
@@ -248,12 +252,16 @@ code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size
   .button:hover { transform: none; }
 }
 
-@media (max-width: 24rem) {
+@media (max-width: 28rem) {
   .site-header .topbar { width: calc(100% - 1rem); }
   .topnav { gap: .32rem; }
   .topnav .nav-toggle, .topnav .language-toggle { padding-inline: .35rem; }
   .topnav .nav-source { padding-inline: .47rem; }
   .topnav .nav-source span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+
+@media (max-width: 21rem) {
+  .site-header .brand { font-size: .82rem; gap: .25rem; }
 }
 
 .floating-nav {

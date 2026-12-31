@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Explore new features, changes, bug fixes, and upgrade notes for WarrenQ F1 1.1.15.">
+  <meta name="theme-color" content="#091427">
+  <title>Release Notes · WarrenQ F1 1.1.15</title>
+  <link rel="alternate" hreflang="zh-CN" href="../../../guide/changelog/index.html">
+  <link rel="icon" type="image/svg+xml" href="../../../assets/mark.svg">
+  <script>
+    try { document.documentElement.dataset.theme = localStorage.getItem('warrenq-site-theme') === 'light' ? 'light' : 'dark'; } catch {}
+  </script>
+  <link rel="stylesheet" href="../../../assets/css/site.css">
+  <script src="../../../assets/js/site.js" defer></script>
+</head>
+<body id="page-top" tabindex="-1">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap topbar">
+      <a class="brand" href="../../index.html"><img src="../../../assets/mark.svg" width="34" height="34" alt="">WarrenQ F1</a>
+      <nav class="topnav" aria-label="Main navigation">
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav-links">Menu</button>
+        <div class="nav-links" id="site-nav-links">
+          <a href="../../index.html">Home</a>
+          <a href="../../index.html#features">Features</a>
+          <a href="../../index.html#scenarios">Use Cases</a>
+          <a href="../../index.html#architecture">Architecture</a>
+          <a href="../../index.html#getting-started">Get Started</a>
+          <details class="nav-docs">
+            <summary>Developer Docs</summary>
+            <div class="nav-menu">
+              <a href="../quickstart/index.html">Quick Start <small>Launch the workspace and run your first task</small></a>
+              <a href="../development/index.html">Development Guide <small>Explore the architecture and extension points</small></a>
+              <a href="../changelog/index.html" aria-current="page">Release Notes <small>1.1.15</small></a>
+            </div>
+          </details>
+        </div>
+        <a class="nav-source" href="https://github.com/openGildata/WarrenQ-F1" target="_blank" rel="noopener noreferrer"><svg class="github-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg><span>GitHub</span></a>
+        <a class="language-toggle" href="../../../guide/changelog/index.html" lang="zh-CN" hreflang="zh-CN" data-language-switch>中文</a>
+        <button class="theme-toggle" type="button" aria-label="Light theme" aria-pressed="false" hidden></button>
+      </nav>
+    </div>
+  </header>
+
+  <div class="wrap doc-layout">
+    <nav class="doc-sidebar" aria-label="Developer documentation">
+      <p>Developer Docs</p>
+      <details name="doc-guide">
+        <summary>Quick Start</summary>
+        <ul>
+          <li><a href="../quickstart/index.html#prerequisites">Set up your development environment</a></li>
+          <li><a href="../quickstart/index.html#start">Start the local services</a></li>
+          <li><a href="../quickstart/index.html#first-task">Choose a model and run your first task</a></li>
+          <li><a href="../quickstart/index.html#next">Next steps</a></li>
+          <li><a href="../quickstart/index.html#faq">Frequently asked questions</a></li>
+        </ul>
+      </details>
+      <details name="doc-guide">
+        <summary>Development Guide</summary>
+        <ul>
+          <li><a href="../development/index.html#architecture">Architecture</a></li>
+          <li><a href="../development/index.html#configuration">Environment and configuration</a></li>
+          <li><a href="../development/index.html#extensions">Extension points</a></li>
+          <li><a href="../development/index.html#protocol">Maintain the protocol and feature maps</a></li>
+          <li><a href="../development/index.html#pages">Preview and publish the website</a></li>
+          <li><a href="../development/index.html#source">Source and contributions</a></li>
+        </ul>
+      </details>
+      <details name="doc-guide" open>
+        <summary aria-current="page">Release Notes</summary>
+        <ul>
+          <li><a href="#v1-1-15">1.1.15</a></li>
+        </ul>
+      </details>
+    </nav>
+    <main class="doc-content" id="main">
+      <h1 id="v1-1-15">WarrenQ F1 1.1.15</h1>
+
+      <section id="new-features">
+        <h2>New features</h2>
+        <ul>
+          <li>Agents can now report artifacts through <code>report_artifacts</code>. The new Artifacts panel shows only the current thread’s artifacts and lets you preview and interact with HTML files.</li>
+          <li>Select turns in a conversation and download them as a single long PNG image to share.</li>
+          <li>DingTalk and email bring the number of supported channels to five. You can link accounts and schedule deliveries for both channels. A new guide covers DingTalk integration.</li>
+          <li>The new <code>handlers/documents</code> service supports document previews and provides a bridge to Office.</li>
+          <li>The native <code>python-exec</code> extension runs Python directly with an argument vector (argv), avoiding shell escaping issues.</li>
+          <li>Tools can save long outputs to disk. Use <code>view_tool_output</code> to read them one page at a time. You can also reuse cached JY data and run calculations locally with JY-Compute.</li>
+          <li>On fresh installations, the docx, pptx, xlsx, pdf, and html-design skills provide guidance or run fallback checks when LibreOffice or Python libraries are missing. The docx skill adds <code>render_qa</code> for visual checks of rendered pages. The html-design skill can now validate files offline.</li>
+        </ul>
+      </section>
+
+      <section id="changes">
+        <h2>Changes</h2>
+        <ul>
+          <li>Multi-agent V2 now treats subagents as leaf nodes. They can no longer call spawn, list, wait, or interrupt. Each spawn call requires a title and a self-contained message. The wait operation now checks for completion before returning.</li>
+          <li>The conversation list now sorts by <code>recency_at</code>. Opening a conversation no longer changes its position in the list.</li>
+          <li>Title generation now calls the selected model directly, bypassing ephemeral threads to avoid running the entire task twice.</li>
+          <li>Channel turns now have a rolling 600-second idle timeout and a 3,600-second overall limit. Time spent waiting for approval counts toward the deadline.</li>
+          <li>The exec tool rejects double nesting and multiline <code>python -c</code> commands with embedded quotes. Semicolon-separated commands no longer mask exit codes. The tool sets UTF-8 environment variables by default.</li>
+          <li>When using a non-OpenAI gateway, the runtime now converts AgentMessage before sending it. This prevents Gildata and DeepSeek from dropping messages that contain tasks or final answers.</li>
+          <li>Scheduled task replies no longer require clickable file links. The guidance on artifact directories and permissions remains unchanged.</li>
+          <li>Office files now live in <code>Office/</code> next to the executable. The previous path was <code>Addin/Office</code>. The <code>prepare.mjs</code> script checks the files against the release package, installs them directly in <code>web/office/</code>, and removes the old directory structure.</li>
+        </ul>
+      </section>
+
+      <section id="bug-fixes">
+        <h2>Bug fixes</h2>
+        <ul>
+          <li>Chat no longer displays duplicate error messages within a single turn.</li>
+          <li>Relative Markdown links no longer redirect the single-page app to the home or sign-in page.</li>
+          <li>Updated sandbox recovery to prevent blank HTML artifact previews and blocked scripts.</li>
+          <li>Chinese input methods no longer insert individual characters before composition is complete.</li>
+          <li>Long replies and plan text are no longer cut off at 4,000 characters.</li>
+          <li>WebSocket RPC now clears timeout timers so pending timers no longer accumulate during long sessions.</li>
+          <li>Fixed DingTalk message subscriptions, the logic for deciding when to send AI cards, and status code handling.</li>
+          <li>Email verification codes can now be sent before SMTP settings are saved. The interface also shows the original error message from the backend.</li>
+          <li>Switching to a custom model configuration now clears the previous preset’s form values.</li>
+          <li>Fixed a compatibility issue that prevented the desktop app from saving screenshots for sharing.</li>
+          <li>Fixed display issues with ECharts, view switching, and artifact cards for scheduled tasks.</li>
+        </ul>
+      </section>
+
+      <section id="upgrade-notes">
+        <h2>Upgrade notes</h2>
+        <ul>
+          <li>Update the Office paths. Replace <code>Addin/Office</code> with <code>Office/</code> next to the executable and <code>web/office/dist/Addin/Office</code> with the root of <code>web/office/</code>.</li>
+          <li>Update workflows that rely on nested spawn calls. Subagents can no longer spawn other agents.</li>
+          <li>Only artifacts reported through <code>report_artifacts</code> are recognized.</li>
+          <li>Open the attached artifacts to view scheduled task results. Replies no longer include file links.</li>
+          <li>Upgrade the gateway, agent runtime, and desktop frontend together using the same release package.</li>
+        </ul>
+      </section>
+      <p class="next-page"><a href="../development/index.html">Back to the Development Guide</a></p>
+    </main>
+  </div>
+
+  <footer class="site-footer">
+    <div class="wrap footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="../../index.html"><img src="../../../assets/mark.svg" width="30" height="30" alt="">WarrenQ F1</a>
+        <p>An open-source workspace for financial agents. Analyze financial data, generate reports, and run recurring tasks from one chat.</p>
+      </div>
+      <nav class="footer-links" aria-label="Product">
+        <h2>Product</h2>
+        <a href="../../index.html#features">Features</a>
+        <a href="../../index.html#scenarios">Use Cases</a>
+        <a href="../../index.html#architecture">Architecture</a>
+      </nav>
+      <nav class="footer-links" aria-label="Documentation">
+        <h2>Documentation</h2>
+        <a href="../quickstart/index.html">Quick Start</a>
+        <a href="../development/index.html">Development Guide</a>
+        <a href="../changelog/index.html">Release Notes</a>
+      </nav>
+      <nav class="footer-links" aria-label="Community and support">
+        <h2>Community &amp; Support</h2>
+        <a href="https://github.com/openGildata/WarrenQ-F1" target="_blank" rel="noopener noreferrer">Source &amp; Contributions</a>
+        <a href="https://www.gildata.com/products/warrenq" target="_blank" rel="noopener noreferrer">Gildata Website &amp; Account Signup <span aria-hidden="true">↗</span></a>
+        <details class="footer-wechat">
+          <summary><img src="../../../assets/wechat-icon.png" width="16" height="16" alt="">WeChat Official Account</summary>
+          <div class="footer-wechat-code">
+            <img src="../../../assets/wechat-official-account.jpg" width="860" height="860" alt="WeChat Official Account QR code" loading="lazy">
+          </div>
+        </details>
+      </nav>
+    </div>
+    <p class="wrap footer-copyright">Open source · Apache-2.0 · © <span data-copyright-year>2026</span> Shanghai Hundsun Gildata Service Co., Ltd. All rights reserved.</p>
+  </footer>
+  <nav class="floating-nav" aria-label="Quick navigation">
+    <a href="../../index.html"><span aria-hidden="true">⌂</span>Back to Home</a>
+    <a href="#page-top" data-back-to-top hidden><span aria-hidden="true">↑</span>Back to Top</a>
+  </nav>
+</body>
+</html>
