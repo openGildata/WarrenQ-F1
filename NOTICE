@@ -2,21 +2,23 @@ NOTICE
 WarrenQ F1 开源版 (WarrenQ F1 Open-source Edition)
 Copyright 2026 Shanghai JuYuan Data Service Co., Ltd.
 This product includes software developed at Shanghai JuYuan Data Service Co., Ltd.
-This product is licensed under the Apache License, Version 2.0 (the "License"). You may obtain a copy of the License at:
+Except where otherwise indicated, the WarrenQ F1 source code in this repository is licensed under the Apache License, Version 2.0. Separately licensed components distributed with WarrenQ F1 retain their respective license terms. You may obtain a copy of the License at:
 http://www.apache.org/licenses/LICENSE-2.0
 Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.
 
 Part 1: Scope of Open-source Release (开源范围说明)
 This repository contains the open-source edition of the WarrenQ F1 Financial Agent Workbench.
-Please be advised that this open-source release only includes the following components:
+The principal components made available in this source repository include the following:
 1.The frontend user interface and core Agent infrastructure code.
 2.Basic authentication and authorization interfaces.
 html-design (Apache-2.0 for first-party content). Developed by Shanghai JuYuan Data Service Co., Ltd. See html-design/LICENSE. Bundled third-party components retain their respective licenses and notices.
 
 The full skill & expert plugins, and proprietary commercial data services are NOT included in this repository and remain the exclusive property of Shanghai JuYuan Data Service Co., Ltd.
 
+WarrenQ-F1-Office is maintained in a separate repository under its own licensing terms. The Windows installer bundles its compiled distribution. This repository does not contain the Office component source code. See Part 2 for its licensing and source code information.
+
 Part 2: Third-Party Software Notices (第三方软件声明)
-This part identifies third-party software included in this repository. The Skill-related notices below cover only the general-purpose built-in Skills and associated assets distributed with the repository.
+This part identifies third-party software included in this repository or distributed with official WarrenQ F1 release packages. The Skill-related notices below cover only the general-purpose built-in Skills and associated assets distributed with the repository.
 
 The third-party built-in Skills and assets retain their respective licenses and attribution notices. The Apache-2.0 license for this project does not replace the individual licenses identified below. Applicable copyright notices, license texts and upstream NOTICE files must be retained with redistributed copies as required by the relevant license.
 
@@ -64,6 +66,25 @@ Source: https://github.com/inikulin/parse5
 Entities 4.5.0 (BSD-2-Clause). Bundled with html-design as a dependency of parse5. Copyright (c) Felix Böhm. All rights reserved. The copyright notice, redistribution conditions and disclaimer are retained at html-design/node_modules/entities/LICENSE.
 Source: https://github.com/fb55/entities
 
+
+3. WarrenQ F1 Office Component（Office 文档组件）
+
+The WarrenQ F1 1.1.0 Windows installer includes WarrenQ-F1-Office, based on ONLYOFFICE Docs Community Edition.
+
+The Office component runs in a separate process and communicates with the F1 workspace through local service interfaces.
+
+Original ONLYOFFICE software copyright (C) 2009–2026 Ascensio System SIA.
+
+The modified ONLYOFFICE software is distributed under the GNU Affero General Public License, Version 3.0, with the applicable additional terms. Certain non-code assets are licensed under CC BY-SA 4.0. Other components retain their respective licenses.
+
+See Addin/Office/LICENSE.txt and Addin/Office/THIRD-PARTY-NOTICES.txt in the installation directory for license terms, attribution and modification notices.
+
+Office repository: https://github.com/openGildata/WarrenQ-F1-Office
+
+Corresponding Source Code
+Select the F1 release matching your installer at
+https://github.com/openGildata/WarrenQ-F1/releases
+The release notes identify the bundled Office version and link directly to its complete corresponding source, including modifications and build materials, available free of charge from the Office project. The automatic F1 source snapshots do not include Office source code.
 
 Part 3: Historical Source & License Disclosure (历史来源与许可风险披露)
 We verify the upstream source and redistribution terms of historical skills and code before including them in an open-source release.

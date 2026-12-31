@@ -17,6 +17,10 @@ WarrenQ F1 is an open-source workspace where you can run AI agents for finance. 
 
 ## What you can do
 
+- **Work with Office documents**
+
+  Preview and edit Office documents in the Windows desktop workspace as you review your research.
+
 - **Start your analysis with a question**
 
   Ask the question you’d put to a colleague. Look up market data, company financials, macroeconomic indicators, company announcements, or research reports. Explore what you find alongside the materials you already have.
@@ -125,6 +129,8 @@ To use your own model, open **Personal Center → Model Configuration**, add a R
 
 ## Windows desktop
 
+The 1.1.0 Windows installer includes WarrenQ F1 Office. The component runs in a separate process and communicates through local service interfaces. Its source is maintained separately. See the [Office component documentation](https://github.com/openGildata/WarrenQ-F1-Office) for the required resources and build steps.
+
 The Tauri shell embeds the same workbench and manages the agent runtime and web gateway as companion processes. Building the desktop app requires the Windows build tools above and the Microsoft Edge WebView2 Runtime. From the repository root, run the following commands.
 
 ```powershell
@@ -153,4 +159,8 @@ See [Privacy](./PRIVACY.md) for data flows and [Security](./SECURITY.md) to repo
 
 ## License and credits
 
-The project is licensed under [Apache 2.0](./LICENSE) and builds on [OpenAI Codex](https://github.com/openai/codex). See [NOTICE](./NOTICE) for third-party licenses and attributions and the [Trademark Policy](./TRADEMARK%20POLICY.md) for use of the WarrenQ name and branding.
+WarrenQ F1 is built on [OpenAI Codex](https://github.com/openai/codex). The main project is licensed under [Apache License 2.0](./LICENSE).
+
+The 1.1.0 Windows installer includes WarrenQ F1 Office, based on ONLYOFFICE Docs Community Edition. The modified ONLYOFFICE software is licensed under AGPL-3.0 with applicable additional terms. See the [Office component documentation](https://github.com/openGildata/WarrenQ-F1-Office) for licensing, modifications and corresponding source code.
+
+See [F1 Releases](https://github.com/openGildata/WarrenQ-F1/releases) for the Office source matching your installer. See [NOTICE](./NOTICE) for third-party licenses and attribution and the [Trademark Policy](./TRADEMARK%20POLICY.md) for use of the WarrenQ name and branding.

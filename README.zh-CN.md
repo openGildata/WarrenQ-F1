@@ -2,7 +2,7 @@
 
 简体中文 · [English](./README.md)
 
-**WarrenQ F1，让金融工作从一句话开始。**
+**WarrenQ F1，让金融灵感 即刻开工。**
 
 [产品官网](https://openGildata.github.io/WarrenQ-F1/) · [主要功能](#主要功能) · [从源码快速开始](#从源码快速开始) · [Windows 桌面版](#windows-桌面版) · [架构与开发](#架构与开发)
 
@@ -18,6 +18,10 @@
 从临时提问到日常研究，从一份表格到一份简报，WarrenQ F1 将分散的工作连接起来。支持浏览器和 Windows 桌面使用，也支持自行部署和扩展，让你的金融工作台按自己的需要生长。
 
 ## 主要功能
+
+- **在工作台中处理 Office 文档**
+
+  在 Windows 安装版中预览和编辑 Office 文档，核对研究成果并继续修改。
 
 - **一句话，开启金融分析**
 
@@ -127,6 +131,8 @@ cargo +1.95.0 run --locked -- --dev --port 21956 --app-server-ws ws://127.0.0.1:
 
 ## Windows 桌面版
 
+1.1.0 Windows 安装包随附 WarrenQ F1 Office 组件。组件作为独立进程运行，通过本地服务接口与工作台交互。Office 源码由独立仓库维护。自行构建时，请查阅[组件说明](https://github.com/openGildata/WarrenQ-F1-Office)，核对所需资源及构建步骤。
+
 Tauri 桌面壳内嵌同一套工作台，并管理 Agent 运行时和 Web 网关两个子进程。构建桌面版需要上述 Windows 编译工具和 Microsoft Edge WebView2 Runtime。在仓库根目录执行以下命令。
 
 ```powershell
@@ -155,4 +161,10 @@ cargo install tauri-cli --version '^2' --locked
 
 ## 许可与致谢
 
-项目基于 [OpenAI Codex](https://github.com/openai/codex) 构建，采用 [Apache 2.0 许可证](./LICENSE)。第三方许可和归属见 [NOTICE](./NOTICE)，WarrenQ 名称和品牌的使用规则见[商标政策](./TRADEMARK%20POLICY.md)。
+WarrenQ F1 基于 [OpenAI Codex](https://github.com/openai/codex) 构建，主项目采用 [Apache License 2.0](./LICENSE)。
+
+1.1.0 Windows 安装版随附的 WarrenQ F1 Office 文档组件基于 ONLYOFFICE Docs Community Edition 开发。修改后的 ONLYOFFICE 软件适用 AGPL-3.0 及相关附加条款。组件许可、修改说明及对应源码获取方式详见 [Office 组件说明](https://github.com/openGildata/WarrenQ-F1-Office)。
+
+其他第三方组件的许可及版权归属详见 [NOTICE](./NOTICE)，WarrenQ 名称和品牌的使用规则见[商标政策](./TRADEMARK%20POLICY.md)。
+
+请在 [F1 发布页](https://github.com/openGildata/WarrenQ-F1/releases) 选择与安装程序匹配的版本，按发行说明中的链接免费获取该版 Office 的完整对应源码。F1 仓库的自动源码快照不包含 Office 源码。
