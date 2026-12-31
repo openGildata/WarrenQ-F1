@@ -1,7 +1,12 @@
 {
   "bundle": {
     "resources": {
-      "../web/office/dist/Addin/Office/": "Addin/Office/"
+      "../web/office/index.html": "Office/index.html",
+      "../web/office/LICENSE.txt": "Office/LICENSE.txt",
+      "../web/office/THIRD-PARTY-NOTICES.txt": "Office/THIRD-PARTY-NOTICES.txt",
+      "../web/office/assets/": "Office/assets/",
+      "../web/office/packages/": "Office/packages/",
+      "../web/office/host/": "Office/host/"
     }
   }
 }

@@ -9,12 +9,12 @@ use tokio::{
 };
 
 fn runtime() -> io::Result<(PathBuf, PathBuf)> {
-    let root = env::current_exe()?.with_file_name("Addin").join("Office");
+    let root = env::current_exe()?.with_file_name("Office");
     #[cfg(debug_assertions)]
     let root = if root.is_dir() {
         root
     } else {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../office/dist/Addin/Office")
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../office")
     };
     let os = match env::consts::OS {
         "windows" => "win",

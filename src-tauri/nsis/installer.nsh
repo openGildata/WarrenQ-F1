@@ -94,3 +94,11 @@
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro AI_DATA_AGENT_CHECK_AND_KILL 卸载 uninstall
 !macroend
+
+; Office flattened from Addin\Office to Office beside the exe. Upgrades in update
+; mode do not run the old uninstaller, so drop the legacy tree here; the bare
+; RMDir on Addin only removes it when empty, keeping any other content intact.
+!macro NSIS_HOOK_POSTINSTALL
+  RMDir /r "$INSTDIR\Addin\Office"
+  RMDir "$INSTDIR\Addin"
+!macroend

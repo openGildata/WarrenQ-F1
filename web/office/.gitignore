@@ -1,0 +1,11 @@
+# Office 发布包内容由 prepare.mjs 构建时生成到本目录根下，不入仓；
+# 与 prepare.mjs、README.md 同级放置，安装时只替换这些内容项。
+/index.html
+/LICENSE.txt
+/THIRD-PARTY-NOTICES.txt
+/assets/
+/packages/
+/host/
+# 下载缓存与旧版布局残留
+/.cache/
+/dist/

@@ -235,7 +235,18 @@ if not exist "%TAURI_PKG%\dist\index.html" (
   pause
   exit /b 1
 )
-xcopy /E /I /Y "web\office\dist\Addin\Office" "%TAURI_PKG%\Addin\Office\" >nul
+if not exist "%TAURI_PKG%\Office" mkdir "%TAURI_PKG%\Office"
+copy /y "web\office\index.html" "%TAURI_PKG%\Office\index.html" >nul
+if errorlevel 1 exit /b 1
+copy /y "web\office\LICENSE.txt" "%TAURI_PKG%\Office\LICENSE.txt" >nul
+if errorlevel 1 exit /b 1
+copy /y "web\office\THIRD-PARTY-NOTICES.txt" "%TAURI_PKG%\Office\THIRD-PARTY-NOTICES.txt" >nul
+if errorlevel 1 exit /b 1
+xcopy /E /I /Y "web\office\assets" "%TAURI_PKG%\Office\assets\" >nul
+if errorlevel 1 exit /b 1
+xcopy /E /I /Y "web\office\packages" "%TAURI_PKG%\Office\packages\" >nul
+if errorlevel 1 exit /b 1
+xcopy /E /I /Y "web\office\host" "%TAURI_PKG%\Office\host\" >nul
 if errorlevel 1 exit /b 1
 rem Portable layout: bundled pwsh must sit beside the exe too under tools\powershell.
 if exist "%TAURI_DIR%\tools\powershell" (

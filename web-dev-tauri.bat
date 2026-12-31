@@ -202,6 +202,11 @@ if not exist "%DIST_DIR%\index.html" (
   exit /b 1
 )
 echo   dist ok.
+rem Office assets come from the pinned release zip; a cached zip keeps this fast and offline-friendly.
+node web\office\prepare.mjs
+if errorlevel 1 (
+  echo   WARN: Office prepare failed; Office preview may be unavailable. Continuing dev startup...
+)
 
 echo [4/6] starting upstream app-server via cargo run... (console + log\app-server.log)
 rem Remote-control (ChatGPT device loop) is not needed for API-key runs; disable it to avoid 1s retry log spam.
