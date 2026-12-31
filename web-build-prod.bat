@@ -145,7 +145,18 @@ if errorlevel 1 (
 )
 copy /y prod-start.bat "%PKG%\prod-start.bat" >nul
 copy /y prod-stop.bat "%PKG%\prod-stop.bat" >nul
-xcopy /E /I /Y "web\office\dist\Addin\Office" "%PKG%\Addin\Office\" >nul
+if not exist "%PKG%\Office" mkdir "%PKG%\Office"
+copy /y "web\office\index.html" "%PKG%\Office\index.html" >nul
+if errorlevel 1 exit /b 1
+copy /y "web\office\LICENSE.txt" "%PKG%\Office\LICENSE.txt" >nul
+if errorlevel 1 exit /b 1
+copy /y "web\office\THIRD-PARTY-NOTICES.txt" "%PKG%\Office\THIRD-PARTY-NOTICES.txt" >nul
+if errorlevel 1 exit /b 1
+xcopy /E /I /Y "web\office\assets" "%PKG%\Office\assets\" >nul
+if errorlevel 1 exit /b 1
+xcopy /E /I /Y "web\office\packages" "%PKG%\Office\packages\" >nul
+if errorlevel 1 exit /b 1
+xcopy /E /I /Y "web\office\host" "%PKG%\Office\host\" >nul
 if errorlevel 1 exit /b 1
 echo   package ok.
 echo   run: %PKG%\ai-data-agent.exe (double-click: single window + auto browser)
