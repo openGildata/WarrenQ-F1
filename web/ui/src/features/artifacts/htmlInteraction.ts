@@ -6,22 +6,22 @@ export function mountReport(html: string) {
   frame.referrerPolicy = "no-referrer";
   // 在无工作台权限的外框创建 blob:null 地址，报告的相对锚点只在自己的文档内解析。
   const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
-  let ready = false;
-  let loaded = false;
-  window.addEventListener("message", (event) => {
-    if (event.source === frame.contentWindow && event.data === "report-ready") ready = true;
+  // 正常加载不依赖跨窗口回执。只在导航被拦截或报告离开当前文档时恢复静态正文。
+  function restoreStatic() {
+    if (!frame.sandbox.contains("allow-scripts")) return;
+    frame.sandbox.remove("allow-scripts");
+    frame.src = url;
+  }
+
+  document.addEventListener("securitypolicyviolation", (event) => {
+    if (event.effectiveDirective === "frame-src" && event.disposition === "enforce") restoreStatic();
   });
-  // 报告主动导航时，外框的 frame-src 会阻止请求。恢复静态正文，避免留下错误页。
-  frame.onload = () => {
-    const replaced = loaded;
-    loaded = true;
-    window.setTimeout(() => {
-      if (!replaced && ready) return;
-      frame.onload = null;
-      frame.sandbox.remove("allow-scripts");
-      frame.src = url;
-    }, 150);
-  };
+  window.addEventListener("message", (event) => {
+    // 离开文档后消息来源可能已销毁，用本次预览独有的 Blob 地址核对通知。
+    if (event.source !== null && event.source !== frame.contentWindow) return;
+    if (event.origin === "null" && event.data === "report-pagehide:" + url) restoreStatic();
+  });
+
   frame.src = url;
   document.body.append(frame);
   window.addEventListener("pagehide", (event) => {
@@ -58,6 +58,14 @@ export function reportInteraction(charts: boolean) {
     policy.httpEquiv = "Content-Security-Policy";
     policy.content = "script-src 'none'";
     document.head.append(policy);
+  } else if (!charts && typeof IntersectionObserver === "function") {
+    // 跨源沙箱会忽略默认视口的 rootMargin。让报告按自己的文档计算可见区域，
+    // 既保留原页面的滚动定位规则，也不暴露外层工作台的布局。
+    window.IntersectionObserver = class extends IntersectionObserver {
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        super(callback, options?.rootMargin && !options.root ? { ...options, root: document } : options);
+      }
+    };
   }
 
   window.addEventListener("click", (event) => {
@@ -70,5 +78,9 @@ export function reportInteraction(charts: boolean) {
     // 触发 :target 和 hashchange，同时避免工作台后退时逐个经过报告章节。
     location.replace(location.href.split("#")[0] + href);
   });
-  window.addEventListener("DOMContentLoaded", () => parent.postMessage("report-ready", "*"), { once: true });
+  // 跳到 about:blank 等地址时可能没有 CSP 违规事件。该通知只允许外框收紧权限。
+  const reportUrl = location.href.split("#")[0];
+  window.addEventListener("pagehide", (event) => {
+    if (!event.persisted) parent.postMessage("report-pagehide:" + reportUrl, "*");
+  });
 }
